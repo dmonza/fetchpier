@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mapHttpRequestToEditorState } from './request-loader'
 import { serializeRequest } from '@shared/lib/http-serializer'
+import { buildHttpRequestPayload } from './build-send-payload'
 import { DEFAULT_REQUEST_STATE } from '../../../shared/types'
 import type {
   HttpRequest,
@@ -65,6 +66,124 @@ describe('mapHttpRequestToEditorState — disabled rows (CA-04)', () => {
       })
     )
     expect(result.params.find((p) => p.key === 'b')).toMatchObject({ value: '2', enabled: false })
+  })
+})
+
+describe('mapHttpRequestToEditorState — body mode on reload (ISS-0056)', () => {
+  const FORM_CT = 'application/x-www-form-urlencoded'
+
+  it('loads a form body whose only Content-Type row is disabled as form fields, the row kept disabled', () => {
+    // What the parser returns for a form saved with its Content-Type row unchecked.
+    const result = mapHttpRequestToEditorState(
+      makeRequest({
+        method: 'POST',
+        url: 'https://example.com/x',
+        headerList: [],
+        body: 'a=1',
+        disabledRows: [{ kind: 'header', pos: 0, key: 'Content-Type', value: FORM_CT }]
+      })
+    )
+    expect(result.bodyType).toBe('x-www-form-urlencoded')
+    expect(result.formFields).toMatchObject([{ key: 'a', value: '1', enabled: true }])
+    expect(result.body).toBe('')
+    expect(result.headers).toMatchObject([{ key: 'Content-Type', value: FORM_CT, enabled: false }])
+
+    // The send path still adds the form Content-Type itself; never application/json.
+    const payload = buildHttpRequestPayload(result, {})
+    expect(payload.headerList).toEqual([{ name: 'Content-Type', value: FORM_CT }])
+  })
+
+  it('lets an enabled Content-Type win over a disabled form row', () => {
+    const result = mapHttpRequestToEditorState(
+      makeRequest({
+        method: 'POST',
+        headerList: [{ name: 'Content-Type', value: 'application/json' }],
+        body: '{"a":1}',
+        disabledRows: [{ kind: 'header', pos: 0, key: 'content-type', value: FORM_CT }]
+      })
+    )
+    expect(result.bodyType).toBe('raw')
+    expect(result.rawSubtype).toBe('json')
+    expect(result.body).toBe('{"a":1}')
+  })
+
+  it('infers the raw subtype from a disabled Content-Type row when no enabled one exists', () => {
+    const result = mapHttpRequestToEditorState(
+      makeRequest({
+        method: 'POST',
+        headerList: [],
+        body: 'hello',
+        disabledRows: [{ kind: 'header', pos: 0, key: 'Content-Type', value: 'text/plain' }]
+      })
+    )
+    expect(result.bodyType).toBe('raw')
+    expect(result.rawSubtype).toBe('text')
+  })
+
+  it('loads a raw body carrying # @rawSubtype as raw even with an enabled form Content-Type', () => {
+    const result = mapHttpRequestToEditorState(
+      makeRequest({
+        method: 'POST',
+        headerList: [{ name: 'Content-Type', value: FORM_CT }],
+        body: '{"a":1}\n',
+        rawSubtype: 'json'
+      })
+    )
+    expect(result.bodyType).toBe('raw')
+    expect(result.rawSubtype).toBe('json')
+    expect(result.body).toBe('{"a":1}\n')
+    expect(result.formFields).toEqual([])
+  })
+
+  it('honors a hand-written # @rawSubtype: text over a form Content-Type', () => {
+    const result = mapHttpRequestToEditorState(
+      makeRequest({
+        method: 'POST',
+        headerList: [{ name: 'Content-Type', value: FORM_CT }],
+        body: 'q=a+b',
+        rawSubtype: 'text'
+      })
+    )
+    expect(result.bodyType).toBe('raw')
+    expect(result.rawSubtype).toBe('text')
+    expect(result.body).toBe('q=a+b')
+  })
+
+  it('keeps the bytes of a raw body with a form Content-Type across save → reload → save', () => {
+    const state: RequestEditorState = {
+      ...DEFAULT_REQUEST_STATE,
+      method: 'POST',
+      url: 'https://example.com/x',
+      headers: [{ id: 'h-0', key: 'Content-Type', value: FORM_CT, enabled: true }],
+      bodyType: 'raw',
+      rawSubtype: 'javascript',
+      body: 'q=a+b&name=John Doe'
+    }
+    const first = serializeRequest(state)
+    expect(first).toContain('# @rawSubtype: javascript')
+    // Parser output for that file (pinned by the core round-trip fidelity suite).
+    const loaded = mapHttpRequestToEditorState(
+      makeRequest({
+        method: 'POST',
+        url: 'https://example.com/x',
+        headerList: [{ name: 'Content-Type', value: FORM_CT }],
+        body: 'q=a+b&name=John Doe',
+        rawSubtype: 'javascript'
+      })
+    )
+    expect(loaded.bodyType).toBe('raw')
+    expect(serializeRequest(loaded)).toBe(first)
+  })
+
+  it('still loads a form body from an enabled form Content-Type without # @rawSubtype', () => {
+    const result = mapHttpRequestToEditorState(
+      makeRequest({
+        method: 'POST',
+        headerList: [{ name: 'Content-Type', value: FORM_CT }],
+        body: 'a=1'
+      })
+    )
+    expect(result.bodyType).toBe('x-www-form-urlencoded')
   })
 })
 

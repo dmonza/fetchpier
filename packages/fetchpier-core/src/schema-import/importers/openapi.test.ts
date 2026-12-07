@@ -205,14 +205,16 @@ describe('importOpenApi — malformed and edge inputs', () => {
     expect(schema.baseUrl).toBe('https://example.com/v1')
   })
 
-  it('Swagger v2 returns undefined baseUrl when host is missing', async () => {
+  it('Swagger v2 with no host and no basePath falls back to {{baseUrl}} and warns', async () => {
     const noHost = JSON.stringify({
       swagger: '2.0',
       info: { title: 'S', version: '1.0' },
       paths: { '/p': { get: { responses: { '200': { description: 'ok' } } } } }
     })
-    const { schema } = await importOpenApi(noHost)
-    expect(schema.baseUrl).toBeUndefined()
+    const { schema, warnings } = await importOpenApi(noHost)
+    expect(schema.baseUrl).toBe('{{baseUrl}}')
+    expect(schema.operations[0].editorState.url).toBe('{{baseUrl}}/p')
+    expect(warnings.filter((w) => w.kind === 'other')).toHaveLength(1)
   })
 
   it('handles a path with no method entries', async () => {
@@ -1305,5 +1307,158 @@ describe('importOpenApi — parameter sample values (IMP-18)', () => {
       })
     )
     expect(op(r, 'getP').editorState.url).toBe('https://api.example.com/p/string')
+  })
+})
+
+describe('importOpenApi — base URL resolution (ISS-0098)', () => {
+  const OP = { get: { operationId: 'list', responses: { '200': { description: 'ok' } } } }
+
+  function v3(servers: unknown): string {
+    return JSON.stringify({
+      openapi: '3.0.3',
+      info: { title: 'T', version: '1' },
+      ...(servers === undefined ? {} : { servers }),
+      paths: { '/reports': OP }
+    })
+  }
+
+  function v2(extra: Record<string, unknown>): string {
+    return JSON.stringify({
+      swagger: '2.0',
+      info: { title: 'S', version: '1' },
+      ...extra,
+      paths: { '/reports': OP }
+    })
+  }
+
+  async function urlOf(raw: string, sourceUrl?: string) {
+    const { schema, warnings } = await importOpenApi(raw, sourceUrl ? { sourceUrl } : undefined)
+    const op = schema.operations[0]
+    // The written request and the editor state carry the same URL.
+    expect(op.request.url).toBe(op.editorState.url)
+    return { url: op.editorState.url, warnings: warnings.filter((w) => w.kind === 'other') }
+  }
+
+  const SOURCE = 'https://user:secret@docs.example.com/specs/openapi.json?token=abc#top'
+
+  describe('OpenAPI 3 server variables', () => {
+    it('substitutes every variable with its default, also when repeated', async () => {
+      const raw = v3([
+        {
+          url: 'https://{region}.api.example.com:{port}/{region}/v1',
+          variables: {
+            region: { default: 'eu', enum: ['eu', 'us'] },
+            port: { default: '8443' }
+          }
+        }
+      ])
+      const { url, warnings } = await urlOf(raw)
+      expect(url).toBe('https://eu.api.example.com:8443/eu/v1/reports')
+      expect(warnings).toEqual([])
+    })
+
+    it('substitutes variables in a relative server URL before resolving it', async () => {
+      const raw = v3([{ url: '/api/{version}', variables: { version: { default: 'v3' } } }])
+      expect((await urlOf(raw, SOURCE)).url).toBe('https://docs.example.com/api/v3/reports')
+    })
+
+    it('keeps a variable with no definition or no default literal and warns once per name', async () => {
+      const raw = v3([
+        {
+          url: 'https://{tenant}.example.com/{stage}/{tenant}',
+          variables: { stage: { enum: ['a'] } }
+        }
+      ])
+      const { url, warnings } = await urlOf(raw)
+      expect(url).toBe('https://{tenant}.example.com/{stage}/{tenant}/reports')
+      expect(warnings).toHaveLength(2)
+      expect(warnings.map((w) => w.message).join('\n')).toMatch(/tenant[\s\S]*stage/)
+    })
+  })
+
+  describe('OpenAPI 3 relative server URLs', () => {
+    it('resolves an absolute-path server against the document URL, without credentials, query or fragment', async () => {
+      const { url, warnings } = await urlOf(v3([{ url: '/api/v3' }]), SOURCE)
+      expect(url).toBe('https://docs.example.com/api/v3/reports')
+      expect(url).not.toMatch(/user|secret|token|#/)
+      expect(warnings).toEqual([])
+    })
+
+    it('resolves a path-relative server against the document directory', async () => {
+      const { url } = await urlOf(v3([{ url: 'v1' }]), 'http://localhost:9200/specs/openapi.yaml')
+      expect(url).toBe('http://localhost:9200/specs/v1/reports')
+    })
+
+    it('resolves a protocol-relative server with the document scheme', async () => {
+      const { url } = await urlOf(
+        v3([{ url: '//api.example.com/v1' }]),
+        'http://docs.example.com/o.json'
+      )
+      expect(url).toBe('http://api.example.com/v1/reports')
+    })
+
+    it('prefixes a relative server with {{baseUrl}} and warns when there is no document URL', async () => {
+      const { url, warnings } = await urlOf(v3([{ url: '/api/v3' }]))
+      expect(url).toBe('{{baseUrl}}/api/v3/reports')
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0].message).toContain('/api/v3')
+      expect(warnings[0].message).toContain('{{baseUrl}}')
+    })
+
+    it('assumes https for a protocol-relative server when there is no document URL, and warns', async () => {
+      const { url, warnings } = await urlOf(v3([{ url: '//api.example.com/v1' }]))
+      expect(url).toBe('https://api.example.com/v1/reports')
+      expect(warnings).toHaveLength(1)
+    })
+
+    it.each([
+      ['absent', undefined],
+      ['empty', []]
+    ])('treats %s servers as "/": resolved against the document URL', async (_label, servers) => {
+      const { url, warnings } = await urlOf(v3(servers), SOURCE)
+      expect(url).toBe('https://docs.example.com/reports')
+      expect(warnings).toEqual([])
+    })
+
+    it.each([
+      ['absent', undefined],
+      ['empty', []]
+    ])(
+      'treats %s servers as "/": {{baseUrl}} and a warning without a document URL',
+      async (_label, servers) => {
+        const { url, warnings } = await urlOf(v3(servers))
+        expect(url).toBe('{{baseUrl}}/reports')
+        expect(warnings).toHaveLength(1)
+      }
+    )
+
+    it('leaves an absolute server URL untouched when a document URL is known', async () => {
+      const { url, warnings } = await urlOf(v3([{ url: 'https://api.example.com/v1/' }]), SOURCE)
+      expect(url).toBe('https://api.example.com/v1/reports')
+      expect(warnings).toEqual([])
+    })
+  })
+
+  describe('Swagger 2 without host', () => {
+    it('keeps basePath, resolved against the document URL', async () => {
+      const { url, warnings } = await urlOf(v2({ basePath: '/v2' }), SOURCE)
+      expect(url).toBe('https://docs.example.com/v2/reports')
+      expect(warnings).toEqual([])
+    })
+
+    it('keeps basePath behind {{baseUrl}} and warns when there is no document URL', async () => {
+      const { url, warnings } = await urlOf(v2({ basePath: '/v2', schemes: ['http'] }))
+      expect(url).toBe('{{baseUrl}}/v2/reports')
+      expect(warnings).toHaveLength(1)
+    })
+
+    it('still builds scheme://host/basePath when host is present', async () => {
+      const { url, warnings } = await urlOf(
+        v2({ host: 'pets.example.com', basePath: '/v2', schemes: ['http'] }),
+        SOURCE
+      )
+      expect(url).toBe('http://pets.example.com/v2/reports')
+      expect(warnings).toEqual([])
+    })
   })
 })

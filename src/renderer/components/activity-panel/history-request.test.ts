@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { HistoryEntry } from '../../../shared/types'
-import { historyRepeatRequest, historyViewRequest } from './history-request'
+import { historyRepeatRebuild, historyRepeatRequest, historyViewRequest } from './history-request'
 import { buildHttpRequestPayload } from '../request/build-send-payload'
 
 function entry(url: string, overrides: Partial<HistoryEntry['request']> = {}): HistoryEntry {
@@ -108,5 +108,101 @@ describe('Open — read-only body hydration (moved unchanged)', () => {
       })
     )
     expect([r.bodyType, r.rawSubtype, r.body]).toEqual(['raw', 'json', '{"a":1}'])
+  })
+})
+
+// ISS-0078: the run file stores no credential and no file bytes. A rebuilt
+// Repeat request must not send what the writer put in their place.
+describe('Repeat — what the run file cannot restore is left out', () => {
+  const post = (headers: Record<string, string>, body?: string) =>
+    entry('{{baseUrl}}/upload', { method: 'POST', headers, body })
+
+  it.each([
+    ['a scheme', 'Bearer <redacted>'],
+    ['no scheme', '<redacted>'],
+    ['a lowercase name and padding', '  Basic <redacted> ']
+  ])('drops the redacted Authorization header (%s)', (_label, value) => {
+    const name = value.startsWith(' ') ? 'authorization' : 'Authorization'
+    const { request, omitted } = historyRepeatRebuild(post({ [name]: value, Accept: '*/*' }))
+    expect(request.headers.map((h) => h.key)).toEqual(['Accept'])
+    expect(request.auth).toEqual({ type: 'none' })
+    expect(omitted).toEqual(['auth'])
+  })
+
+  it('keeps an Authorization value the writer did not redact (the text is not the placeholder)', () => {
+    const { request, omitted } = historyRepeatRebuild(post({ Authorization: 'Bearer <redacted>x' }))
+    expect(request.headers.map((h) => [h.key, h.value])).toEqual([
+      ['Authorization', 'Bearer <redacted>x']
+    ])
+    expect(omitted).toEqual([])
+  })
+
+  it('drops the recorded Cookie header, whatever its case', () => {
+    const { request, omitted } = historyRepeatRebuild(post({ cookie: 'sid=1', Accept: '*/*' }))
+    expect(request.headers.map((h) => h.key)).toEqual(['Accept'])
+    expect(omitted).toEqual(['cookie'])
+  })
+
+  it.each([
+    ['a binary upload', 'image/png', '<bytes of abc__img.png — 1.2 MB>'],
+    [
+      'a binary raw body',
+      'application/octet-stream',
+      '[binary body, 2048 bytes, content-type: application/octet-stream]'
+    ],
+    [
+      'a binary raw body with an encoding',
+      'application/pdf',
+      '[binary body, 10 bytes, content-type: application/pdf, content-encoding: gzip]'
+    ],
+    [
+      'a multipart reconstruction',
+      'multipart/form-data; boundary=----fp123',
+      '------fp123\nContent-Disposition: form-data; name="a"\n\n1\n------fp123--'
+    ]
+  ])('sends no body and no Content-Type for %s', (_label, contentType, body) => {
+    const { request, omitted } = historyRepeatRebuild(
+      post({ 'Content-Type': contentType, 'X-Trace': 't' }, body)
+    )
+    expect(request.bodyType).toBe('none')
+    expect(request.body).toBe('')
+    expect(request.headers.map((h) => h.key)).toEqual(['X-Trace'])
+    expect(omitted).toEqual(['body'])
+  })
+
+  it('keeps a text body that only mentions a placeholder, and its Content-Type', () => {
+    const body = 'see <bytes of abc__img.png — 1.2 MB> below'
+    const { request, omitted } = historyRepeatRebuild(post({ 'Content-Type': 'text/plain' }, body))
+    expect([request.bodyType, request.body]).toEqual(['raw', body])
+    expect(request.headers.map((h) => h.key)).toEqual(['Content-Type'])
+    expect(omitted).toEqual([])
+  })
+
+  it('lists every omission once, in a fixed order, and the send carries none of them', () => {
+    const { request, omitted } = historyRepeatRebuild(
+      post(
+        {
+          Cookie: 'sid=1',
+          'Content-Type': 'image/png',
+          Authorization: 'Bearer <redacted>'
+        },
+        '<bytes of abc__img.png — 1.2 MB>'
+      )
+    )
+    expect(omitted).toEqual(['auth', 'cookie', 'body'])
+    const payload = buildHttpRequestPayload(request, {})
+    expect(payload.headers).toEqual({})
+    expect(payload.bodyType).toBe('none')
+    expect(historyRepeatRequest(post({ Cookie: 'sid=1' }))).toEqual(
+      historyRepeatRebuild(post({ Cookie: 'sid=1' })).request
+    )
+  })
+
+  it('omits nothing from a plain JSON run', () => {
+    const { request, omitted } = historyRepeatRebuild(
+      post({ 'Content-Type': 'application/json' }, '{"a":1}')
+    )
+    expect([request.bodyType, request.body]).toEqual(['raw', '{"a":1}'])
+    expect(omitted).toEqual([])
   })
 })

@@ -35,7 +35,15 @@ export function mapHttpRequestToEditorState(first: HttpRequest): RequestEditorSt
   // send time, shown read-only by the headers editor) and never saved, so a file
   // keeps exactly the headers its author wrote.
 
-  const contentType = headerPairs.find((h) => h.key.toLowerCase() === 'content-type')?.value ?? ''
+  // The Content-Type the body mode is inferred from: the enabled row (what goes
+  // on the wire) or, failing that, the first disabled one — a form whose row
+  // the user unchecked is still a form (ISS-0056).
+  const disabled = first.disabledRows ?? []
+  const isContentType = (key: string): boolean => key.toLowerCase() === 'content-type'
+  const contentType =
+    headerPairs.find((h) => isContentType(h.key))?.value ??
+    disabled.find((d) => d.kind === 'header' && isContentType(d.key))?.value ??
+    ''
 
   let bodyType: BodyType = 'none'
   let rawSubtype: RawSubtype = first.rawSubtype ?? 'json'
@@ -57,7 +65,9 @@ export function mapHttpRequestToEditorState(first: HttpRequest): RequestEditorSt
     body = ''
   } else if (first.body) {
     const ctLower = contentType.toLowerCase()
-    if (ctLower.includes('application/x-www-form-urlencoded')) {
+    // An explicit `# @rawSubtype` declares a raw body: the serializer writes it
+    // only for raw bodies, so a form Content-Type does not override it.
+    if (!first.rawSubtype && ctLower.includes('application/x-www-form-urlencoded')) {
       bodyType = 'x-www-form-urlencoded'
       // The shared form decoder (token-aware, `+` → space, a malformed escape
       // keeps its author bytes) — the same one history and the core use.
@@ -82,9 +92,8 @@ export function mapHttpRequestToEditorState(first: HttpRequest): RequestEditorSt
   }
 
   // Re-interleave disabled rows back into their author positions (the wire-bound
-  // lists above hold only enabled rows). bodyType/Content-Type inference above
-  // intentionally ran on the enabled lists.
-  const disabled = first.disabledRows ?? []
+  // lists above hold only enabled rows). The body-mode inference above read a
+  // disabled Content-Type only when no enabled one exists.
   let dId = 0
   const mk = (r: DisabledRow): KeyValuePair => ({
     id: `d-${dId++}`,

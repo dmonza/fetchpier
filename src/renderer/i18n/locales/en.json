@@ -600,6 +600,7 @@
     "emptyForFile": "No history for this request.",
     "rawBanner": "Raw — .http file content (read-only)",
     "rawTabTitle": "Raw {{method}} {{url}}",
+    "repeatPartialRestore": "Request repeated from the activity log, which does not store credentials, cookies or file contents. Set them again before sending.",
     "contextMenu": {
       "open": "Open",
       "raw": "Raw .http",
@@ -1238,6 +1239,7 @@
       "skipped-operation": "Skipped operation",
       "name-collision": "Name collision",
       "script-copied-asis": "Postman script copied verbatim",
+      "script-not-imported": "Collection or folder script not imported",
       "path-param-converted": "Path parameter converted to variable",
       "response-example-ignored": "Response example ignored",
       "variable-collected": "Variable collected into environment",

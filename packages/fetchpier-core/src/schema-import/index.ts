@@ -150,12 +150,15 @@ async function loadSourceText(
 
 async function runImporter(
   format: SchemaFormat,
-  raw: string
+  raw: string,
+  sourceUrl: string | undefined
 ): Promise<{ schema: IntermediateSchema; warnings: SchemaImportWarning[] }> {
   switch (format) {
     case 'openapi':
     case 'swagger':
-      return importOpenApi(raw)
+      // The document's URL, for its relative server URLs (the importer drops
+      // credentials, query and fragment before anything is written).
+      return importOpenApi(raw, { sourceUrl })
     case 'graphql-sdl':
     case 'graphql-introspection':
       return importGraphQL(raw)
@@ -198,7 +201,11 @@ export async function importSchema(
   // document) leads with one code; the parser's own text follows as the detail.
   let imported: Awaited<ReturnType<typeof runImporter>>
   try {
-    imported = await runImporter(effectiveFormat, raw)
+    imported = await runImporter(
+      effectiveFormat,
+      raw,
+      req.source.kind === 'url' ? req.source.value : undefined
+    )
   } catch (err) {
     throw new Error(`PARSE_FAILED: ${errorMessage(err)}`, { cause: err })
   }

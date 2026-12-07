@@ -28,15 +28,27 @@
  * In **post-response** scripts the fetch already occurred; assigning to any
  * field throws at runtime. A future refinement (REQ-42) will type this as
  * `Readonly<FpRequest>` in post-response.
+ *
+ * The request is the **template**, as written: `{{variables}}` stay
+ * unresolved in the URL, header values and body, in pre-request and
+ * post-response scripts alike. Variables are resolved after the pre-request
+ * script runs, so a `{{reference}}` a script writes is resolved on the wire.
  */
 export interface FpRequest {
   /** HTTP method (e.g. "GET", "POST"). Case-preserved. */
   method: string
 
-  /** Fully-resolved URL with interpolated `{{variables}}`. */
+  /**
+   * Full URL as written, query included, with `{{variables}}` unresolved
+   * (e.g. `"{{baseUrl}}/users/{{id}}?page=2"`). Post-response scripts read
+   * the same template, not the URL that was sent.
+   */
   url: string
 
-  /** Case-insensitive header accessor. */
+  /**
+   * Case-insensitive header accessor. Values are the template, as written
+   * (`{{variables}}` unresolved), in pre-request and post-response scripts.
+   */
   headers: FpHeaders
 
   /**

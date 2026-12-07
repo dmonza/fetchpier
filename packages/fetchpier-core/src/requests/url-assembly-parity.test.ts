@@ -253,6 +253,61 @@ describe('URL assembly — adapter parity (REQ-0081 CA-01/CA-02)', () => {
       expect(seen.map((r) => r.path)).toEqual(['/replace/other?x=a%20b', '/replace/other?x=a%20b'])
     })
   })
+
+  // ISS-0029: `fp.request` is the template, not the resolved request. Header values
+  // keep their `{{tokens}}` in pre and post on both shapes, while the wire is resolved.
+  describe('scripts read header values as the template', () => {
+    const shapes = (path: string, scripts: Partial<HttpRequest>): HttpRequest[] => {
+      const variables = { b: `${server.url}${path}`, tok: 'abc', added: 'def' }
+      const cli: HttpRequest = {
+        ...parseHttpFile(`GET {{b}}\nX-Tok: Bearer {{tok}}\n`).requests[0],
+        variables,
+        ...scripts
+      }
+      const desktop: HttpRequest = {
+        method: 'GET',
+        url: '{{b}}',
+        headers: { 'X-Tok': 'Bearer {{tok}}' },
+        variables,
+        ...scripts
+      }
+      return [cli, desktop]
+    }
+
+    it('pre and post read the `{{tok}}` header value as written; the wire gets it resolved', async () => {
+      const endpoint = await server.forGet('/hdr-read').thenReply(200, 'ok')
+      const preRequestScript = 'fp.environment.set("pre", fp.request.headers.get("x-tok"))'
+      const postResponseScript = [
+        'fp.environment.set("post", fp.request.headers.get("X-TOK"))',
+        'fp.environment.set("postObj", Object.values(fp.request.headers.toObject()).join("|"))'
+      ].join('\n')
+      for (const req of shapes('/hdr-read', { preRequestScript, postResponseScript })) {
+        const res = await execute(req, opts())
+        expect(res.error).toBeUndefined()
+        expect(res.environmentChanges?.set).toMatchObject({
+          pre: 'Bearer {{tok}}',
+          post: 'Bearer {{tok}}',
+          postObj: expect.stringContaining('Bearer {{tok}}')
+        })
+        expect(res.environmentChanges?.set?.postObj).not.toContain('abc')
+      }
+      const seen = await endpoint.getSeenRequests()
+      expect(seen.map((r) => r.headers['x-tok'])).toEqual(['Bearer abc', 'Bearer abc'])
+    })
+
+    it('a reference a pre script adds is resolved on the wire, and post reads it as written', async () => {
+      const endpoint = await server.forGet('/hdr-add').thenReply(200, 'ok')
+      const preRequestScript = 'fp.request.headers.set("X-Added", "{{added}}")'
+      const postResponseScript = 'fp.environment.set("post", fp.request.headers.get("x-added"))'
+      for (const req of shapes('/hdr-add', { preRequestScript, postResponseScript })) {
+        const res = await execute(req, opts())
+        expect(res.error).toBeUndefined()
+        expect(res.environmentChanges?.set).toMatchObject({ post: '{{added}}' })
+      }
+      const seen = await endpoint.getSeenRequests()
+      expect(seen.map((r) => r.headers['x-added'])).toEqual(['def', 'def'])
+    })
+  })
 })
 
 /**

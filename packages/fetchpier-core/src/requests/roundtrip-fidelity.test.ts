@@ -89,6 +89,49 @@ describe('round-trip fidelity — body & request line (Phase B)', () => {
     expect(requests[0].body).toContain('Some prose, not a request.')
   })
 
+  it('ISS-0055: ### headings followed by prose with a path or dotted token stay in the body', () => {
+    const body = [
+      '## Release notes',
+      '',
+      '### Changelog',
+      'Version 2.0 released today',
+      '',
+      '### Fixes',
+      'See /docs for details',
+      '',
+      '### Docs',
+      'Read README.md'
+    ].join('\n')
+    const text = [
+      'POST https://api.example.com/notes',
+      'Content-Type: text/markdown',
+      '',
+      body,
+      ''
+    ].join('\n')
+
+    const parsed = parseHttpFile(text)
+    expect(parsed.requests).toHaveLength(1)
+    expect(parsed.requests[0].body).toBe(body)
+    expect(parsed.tail).toBeUndefined()
+
+    // Saved from the editor and read back: one request, the same body, a stable re-save.
+    const state = editorState({
+      method: 'POST',
+      url: 'https://api.example.com/notes',
+      headers: [kv('Content-Type', 'text/markdown')],
+      bodyType: 'raw',
+      rawSubtype: 'text',
+      body
+    })
+    const saved = serializeRequest(state)
+    const reloaded = parseHttpFile(saved)
+    expect(reloaded.requests).toHaveLength(1)
+    expect(reloaded.requests[0].body).toBe(body)
+    expect(reloaded.tail).toBeUndefined()
+    expect(serializeRequest({ ...state, body: reloaded.requests[0].body ?? '' })).toBe(saved)
+  })
+
   it('CA-02: a directive-looking line in the body is content, not extracted', () => {
     const text = [
       'POST https://api.example.com/x',
@@ -218,6 +261,44 @@ describe('round-trip fidelity — disabled rows (Phase C)', () => {
       { kind: 'param', pos: 1, key: 'b', value: '2' },
       { kind: 'field', pos: 1, key: 'f2', value: 'v2' }
     ])
+  })
+
+  // ISS-0056: what the parser hands the renderer's loader to decide the body mode.
+  it('ISS-0056: a form body with its Content-Type row disabled carries that row in disabledRows', () => {
+    const text = serializeRequest(
+      editorState({
+        method: 'POST',
+        url: 'https://api.example.com/x',
+        headers: [kv('Content-Type', 'application/x-www-form-urlencoded', false)],
+        bodyType: 'x-www-form-urlencoded',
+        formFields: [kv('a', '1')]
+      })
+    )
+    const r = parseHttpFile(text).requests[0]
+    expect(r.headerList ?? []).toEqual([])
+    expect(r.disabledRows).toEqual([
+      { kind: 'header', pos: 0, key: 'Content-Type', value: 'application/x-www-form-urlencoded' }
+    ])
+    expect(r.body).toBe('a=1')
+  })
+
+  it('ISS-0056: a raw JSON body with a form Content-Type keeps its # @rawSubtype', () => {
+    const text = serializeRequest(
+      editorState({
+        method: 'POST',
+        url: 'https://api.example.com/x',
+        headers: [kv('Content-Type', 'application/x-www-form-urlencoded')],
+        bodyType: 'raw',
+        rawSubtype: 'json',
+        body: '{"a":1}'
+      })
+    )
+    const r = parseHttpFile(text).requests[0]
+    expect(r.rawSubtype).toBe('json')
+    expect(r.headerList).toEqual([
+      { name: 'Content-Type', value: 'application/x-www-form-urlencoded' }
+    ])
+    expect(r.body).toBe('{"a":1}')
   })
 })
 

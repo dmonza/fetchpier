@@ -627,3 +627,262 @@ describe('importPostman — query parameters', () => {
     expect(warnings.some((w) => w.kind === 'other' && /bad/.test(w.message))).toBe(true)
   })
 })
+
+// ISS-0103: a path variable's value (`url.variable`) reaches the URL instead of being dropped.
+describe('importPostman — path variable values', () => {
+  type UrlVar = { key?: string; value?: unknown; disabled?: boolean }
+  const collection = (
+    url: Record<string, unknown>,
+    extra: { variable?: UrlVar[]; item?: unknown[] } = {}
+  ): string =>
+    JSON.stringify({
+      info: { name: 'X', schema: POSTMAN_V21_SCHEMA },
+      ...(extra.variable && { variable: extra.variable }),
+      item: extra.item ?? [{ name: 'Get user', request: { method: 'GET', header: [], url } }]
+    })
+  const pathWarning = (warnings: { kind: string; message: string }[]) =>
+    warnings.filter((w) => w.kind === 'path-param-converted')
+
+  it('inlines the value, so a same-name collection variable does not take its place', () => {
+    const { schema, warnings } = importPostman(
+      collection(
+        {
+          raw: '{{baseUrl}}/users/:id',
+          path: ['users', ':id'],
+          variable: [{ key: 'id', value: '42' }]
+        },
+        { variable: [{ key: 'id', value: 'collection-level-999' }] }
+      )
+    )
+    const op = schema.operations[0]
+    expect(op.editorState.url).toBe('{{baseUrl}}/users/42')
+    expect(op.request.url).toBe('{{baseUrl}}/users/42')
+    expect(pathWarning(warnings)).toHaveLength(0)
+  })
+
+  it('keeps a value that is itself a {{variable}} as written', () => {
+    const { schema } = importPostman(
+      collection({ raw: '{{baseUrl}}/users/:id', variable: [{ key: 'id', value: '{{userId}}' }] })
+    )
+    expect(schema.operations[0].editorState.url).toBe('{{baseUrl}}/users/{{userId}}')
+  })
+
+  it('encodes /, ?, # and whitespace in the value, leaving {{tokens}} and % untouched', () => {
+    const { schema } = importPostman(
+      collection({
+        raw: 'https://api.example.com/files/:name/meta',
+        variable: [{ key: 'name', value: 'a/b?c#d e\tf{{x/y}}50%25' }]
+      })
+    )
+    expect(schema.operations[0].editorState.url).toBe(
+      'https://api.example.com/files/a%2Fb%3Fc%23d%20e%09f{{x/y}}50%25/meta'
+    )
+  })
+
+  it('writes a number value with its spelling', () => {
+    const { schema } = importPostman(
+      collection({ raw: 'https://api.example.com/users/:id', variable: [{ key: 'id', value: 7 }] })
+    )
+    expect(schema.operations[0].editorState.url).toBe('https://api.example.com/users/7')
+  })
+
+  it.each([
+    ['an empty value', [{ key: 'id', value: '' }]],
+    ['a null value', [{ key: 'id', value: null }]],
+    ['a disabled entry', [{ key: 'id', value: '42', disabled: true }]],
+    ['no entry for the name', [{ key: 'other', value: '42' }]],
+    ['no variable list', undefined]
+  ])('keeps {{name}} and names it in the warning for %s', (_label, variable) => {
+    const { schema, warnings } = importPostman(
+      collection({ raw: 'https://api.example.com/users/:id', ...(variable && { variable }) })
+    )
+    expect(schema.operations[0].editorState.url).toBe('https://api.example.com/users/{{id}}')
+    const [w] = pathWarning(warnings)
+    expect(w).toBeDefined()
+    expect(w.message).toMatch(/1 path parameter/)
+    expect(w.message).toMatch(/no value/)
+    expect(w.message).toContain('id')
+    expect(w.message).not.toMatch(/collection or folder variable/)
+  })
+
+  it('names only the path variables left without a value', () => {
+    const { schema, warnings } = importPostman(
+      collection({
+        raw: 'https://api.example.com/orgs/:orgId/users/:userId',
+        variable: [{ key: 'orgId', value: 'acme' }]
+      })
+    )
+    expect(schema.operations[0].editorState.url).toBe(
+      'https://api.example.com/orgs/acme/users/{{userId}}'
+    )
+    const [w] = pathWarning(warnings)
+    expect(w.message).toContain('userId')
+    expect(w.message).not.toContain('orgId')
+  })
+
+  it('names an unvalued path variable that collides with a collection or folder variable', () => {
+    const { warnings } = importPostman(
+      collection(
+        {},
+        {
+          variable: [{ key: 'id', value: '999' }],
+          item: [
+            { name: 'Get user', request: { method: 'GET', url: 'https://x.test/users/:id' } },
+            {
+              name: 'Folder',
+              variable: [{ key: 'tenant', value: 't1' }],
+              item: [{ name: 'T', request: { method: 'GET', url: 'https://x.test/t/:tenant' } }]
+            },
+            { name: 'Other', request: { method: 'GET', url: 'https://x.test/o/:other' } }
+          ]
+        }
+      )
+    )
+    const [w] = pathWarning(warnings)
+    expect(w.message).toMatch(/3 path parameter/)
+    expect(w.message).toMatch(/id, tenant, other/)
+    expect(w.message).toMatch(/"id", "tenant".*collection or folder variable/)
+    expect(w.message).not.toMatch(/"other"/)
+  })
+
+  it('does not report a collision for a name only the object prototype has', () => {
+    const { warnings } = importPostman(collection({ raw: 'https://x.test/a/:constructor' }))
+    const [w] = pathWarning(warnings)
+    expect(w.message).toContain('constructor')
+    expect(w.message).not.toMatch(/collection or folder variable/)
+  })
+
+  it('inlines the value when the URL is rebuilt from its parts (no raw)', () => {
+    const { schema } = importPostman(
+      collection({
+        protocol: 'https',
+        host: ['api', 'example', 'com'],
+        path: ['users', ':id'],
+        variable: [{ key: 'id', value: '42' }]
+      })
+    )
+    expect(schema.operations[0].editorState.url).toBe('https://api.example.com/users/42')
+  })
+})
+
+describe('importPostman — collection and folder scripts', () => {
+  const ev = (listen: string, exec: unknown, disabled?: boolean) => ({
+    listen,
+    script: { type: 'text/javascript', exec },
+    ...(disabled !== undefined && { disabled })
+  })
+  const req = (name = 'Get user', event?: unknown[]) => ({
+    name,
+    ...(event && { event }),
+    request: { method: 'GET', header: [], url: { raw: 'https://api.example.com/users' } }
+  })
+  const collection = (root: { event?: unknown; item: unknown[] }): string =>
+    JSON.stringify({
+      info: { name: 'Team API', schema: POSTMAN_V21_SCHEMA },
+      ...(root.event !== undefined && { event: root.event }),
+      item: root.item
+    })
+  const notImported = (warnings: { kind: string; message: string; location?: string }[]) =>
+    warnings.filter((w) => w.kind === 'script-not-imported')
+
+  it('reports a collection-level pre-request script it does not import (issue example)', () => {
+    const { schema, warnings } = importPostman(
+      collection({
+        event: [ev('prerequest', ['fp.environment.set("token","x")'])],
+        item: [req()]
+      })
+    )
+    const op = schema.operations[0]
+    expect(op.editorState.preRequestScript).toBe('')
+    expect(op.editorState.postResponseScript).toBe('')
+    const w = notImported(warnings)
+    expect(w).toHaveLength(1)
+    expect(w[0].message).toContain('Pre-request script')
+    expect(w[0].message).toContain('collection "Team API"')
+    expect(w[0].message).toContain('was not imported')
+    expect(w[0].location).toBeUndefined()
+  })
+
+  it('reports a folder-level test script with the folder as location', () => {
+    const { warnings } = importPostman(
+      collection({
+        item: [{ name: 'Users', event: [ev('test', 'fp.test("ok", () => {})')], item: [req()] }]
+      })
+    )
+    const w = notImported(warnings)
+    expect(w).toHaveLength(1)
+    expect(w[0].message).toContain('Test script')
+    expect(w[0].message).toContain('folder "Users"')
+    expect(w[0].location).toBe('Users')
+  })
+
+  it('reports each container once, naming every kind, nested folders by path', () => {
+    const { warnings } = importPostman(
+      collection({
+        event: [ev('prerequest', ['a()']), ev('test', ['b()']), ev('test', ['c()'])],
+        item: [
+          {
+            name: 'A',
+            item: [{ name: 'B', event: [ev('prerequest', 'd()')], item: [] }, req()]
+          }
+        ]
+      })
+    )
+    const w = notImported(warnings)
+    expect(w).toHaveLength(2)
+    expect(w[0].message).toContain('Pre-request and test scripts of collection "Team API"')
+    expect(w[0].message).toContain('were not imported')
+    expect(w[1].location).toBe('A/B')
+    expect(w[1].message).toContain('Pre-request script of folder "A/B"')
+  })
+
+  it('adds no warning when only requests carry scripts', () => {
+    const { schema, warnings } = importPostman(
+      collection({
+        item: [{ name: 'Users', item: [req('Get user', [ev('prerequest', 'x()')])] }]
+      })
+    )
+    expect(notImported(warnings)).toHaveLength(0)
+    expect(schema.operations[0].editorState.preRequestScript).toBe('x()')
+  })
+
+  it('ignores disabled, empty, unknown and malformed ancestor events without throwing', () => {
+    const { schema, warnings } = importPostman(
+      collection({
+        event: [
+          ev('prerequest', ['a()'], true),
+          ev('test', ['   ', '']),
+          ev('beforeAll', ['b()']),
+          ev('prerequest', 42),
+          null
+        ],
+        item: [
+          { name: 'Odd', event: 'not-an-array', item: [req()] },
+          { name: 'Odd2', event: [{ listen: 'test' }], item: [] }
+        ]
+      })
+    )
+    expect(schema.operations).toHaveLength(1)
+    expect(notImported(warnings)).toHaveLength(0)
+  })
+
+  it('keeps a request its own scripts, unchanged, inside a folder that has scripts', () => {
+    const { schema, warnings } = importPostman(
+      collection({
+        item: [
+          {
+            name: 'Users',
+            event: [ev('prerequest', 'folderPre()'), ev('test', 'folderTest()')],
+            item: [req('Get user', [ev('prerequest', 'own()')])]
+          }
+        ]
+      })
+    )
+    const op = schema.operations[0]
+    expect(op.editorState.preRequestScript).toBe('own()')
+    expect(op.editorState.postResponseScript).toBe('')
+    const w = notImported(warnings)
+    expect(w).toHaveLength(1)
+    expect(w[0].message).toContain('Pre-request and test scripts of folder "Users"')
+  })
+})

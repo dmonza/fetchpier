@@ -1950,6 +1950,8 @@ export const SCHEMA_IMPORT_WARNING_KINDS = [
   'skipped-operation',
   'name-collision',
   'script-copied-asis',
+  /** A collection- or folder-level script the import could not carry (no such level in `.http`). */
+  'script-not-imported',
   'path-param-converted',
   'response-example-ignored',
   'variable-collected',

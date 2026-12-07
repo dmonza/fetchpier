@@ -13,6 +13,7 @@ import {
   isInputObjectType,
   isInterfaceType,
   isUnionType,
+  isRequiredArgument,
   GraphQLArgument
 } from 'graphql'
 import type { IntrospectionQuery } from 'graphql'
@@ -61,12 +62,26 @@ function sampleForScalar(name: string): unknown {
   }
 }
 
-function sampleForType(type: GraphQLType, depth = 0): unknown {
+/** Sample result for an input type already on its own path: the field is left out. */
+const OMIT = Symbol('omit')
+
+/**
+ * Sample value for an argument or input field. Input objects get their required
+ * fields only (non-null, no default), and an input type already among `ancestors`
+ * (the input objects on this branch) is not expanded again: it yields OMIT, which
+ * drops the field, or `[]` under a list. Without both rules, recursive filter
+ * inputs (`_and`/`_or`/`_not`) grow the body exponentially in fan-out.
+ */
+function sampleForType(
+  type: GraphQLType,
+  depth = 0,
+  ancestors: ReadonlySet<string> = new Set()
+): unknown {
   if (depth > 3) return null
-  if (isNonNullType(type)) return sampleForType(type.ofType, depth)
+  if (isNonNullType(type)) return sampleForType(type.ofType, depth, ancestors)
   if (isListType(type)) {
-    const inner = sampleForType(type.ofType, depth + 1)
-    return inner === null ? [] : [inner]
+    const inner = sampleForType(type.ofType, depth + 1, ancestors)
+    return inner === null || inner === OMIT ? [] : [inner]
   }
   const bare = unwrapType(type)
   if (isScalarType(bare)) return sampleForScalar(bare.name)
@@ -75,10 +90,13 @@ function sampleForType(type: GraphQLType, depth = 0): unknown {
     return values.length > 0 ? values[0].name : null
   }
   if (isInputObjectType(bare)) {
-    const fields = bare.getFields()
+    if (ancestors.has(bare.name)) return OMIT
+    const path = new Set(ancestors).add(bare.name)
     const out: Record<string, unknown> = {}
-    for (const [name, field] of Object.entries(fields)) {
-      out[name] = sampleForType(field.type, depth + 1)
+    for (const [name, field] of Object.entries(bare.getFields())) {
+      if (!isNonNullType(field.type) || field.defaultValue !== undefined) continue
+      const value = sampleForType(field.type, depth + 1, path)
+      if (value !== OMIT) out[name] = value
     }
     return out
   }
@@ -115,6 +133,9 @@ function isLeafType(type: GraphQLType): boolean {
  * GraphQL requires a non-empty selection on every object, interface and union
  * field (ScalarLeafs), so a composite never comes back bare: past the depth cap,
  * or when no field survives, it selects `__typename`.
+ * Only the root field gets arguments (as operation variables), so a nested field
+ * with a required argument (non-null, no default) would fail validation: it is
+ * left out, before the 10-field cap so it does not use up a slot.
  */
 function renderSelectionSet(type: GraphQLType, depth = 0): string {
   const bare = unwrapType(type)
@@ -122,7 +143,9 @@ function renderSelectionSet(type: GraphQLType, depth = 0): string {
   if (depth > 3) return TYPENAME_SELECTION
   if (isObjectType(bare) || isInterfaceType(bare)) {
     const fields = bare.getFields()
-    const entries = Object.values(fields).slice(0, 10)
+    const entries = Object.values(fields)
+      .filter((f) => !f.args.some(isRequiredArgument))
+      .slice(0, 10)
     const parts: string[] = []
     for (const f of entries) {
       if (isLeafType(f.type)) {
@@ -158,9 +181,18 @@ function renderArgsInvocation(args: readonly GraphQLArgument[]): string {
   return `(${args.map((a) => `${a.name}: $${a.name}`).join(', ')})`
 }
 
+/**
+ * Sample variables: one per non-null argument. A nullable argument is left out.
+ * A non-null argument with a default is still sampled, because the operation
+ * declares its variable with the argument's own (non-null) type, which makes the
+ * variable required.
+ */
 function buildVariables(args: readonly GraphQLArgument[]): Record<string, unknown> {
   const vars: Record<string, unknown> = {}
-  for (const a of args) vars[a.name] = sampleForType(a.type)
+  for (const a of args) {
+    // With no ancestors yet, the top level never yields OMIT.
+    if (isNonNullType(a.type)) vars[a.name] = sampleForType(a.type)
+  }
   return vars
 }
 

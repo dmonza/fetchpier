@@ -600,6 +600,7 @@
     "emptyForFile": "Sin historial para este request.",
     "rawBanner": "Raw — contenido del archivo .http (solo lectura)",
     "rawTabTitle": "Raw {{method}} {{url}}",
+    "repeatPartialRestore": "Request repetido desde el registro de actividad, que no guarda credenciales, cookies ni contenido de archivos. Volvé a configurarlos antes de enviar.",
     "contextMenu": {
       "open": "Abrir",
       "raw": "Raw .http",
@@ -1238,6 +1239,7 @@
       "skipped-operation": "Operación omitida",
       "name-collision": "Colisión de nombres",
       "script-copied-asis": "Script de Postman copiado sin cambios",
+      "script-not-imported": "Script de colección o carpeta no importado",
       "path-param-converted": "Parámetro de ruta convertido a variable",
       "response-example-ignored": "Ejemplo de respuesta ignorado",
       "variable-collected": "Variable movida al environment",

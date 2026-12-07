@@ -14,7 +14,7 @@ import type {
 } from '@shared/types'
 import { DEFAULT_REQUEST_STATE } from '@shared/types'
 import { splitUrlAndParams } from '@shared/lib/query-string'
-import { mapTokenLiteralsSafe } from '@shared/lib/token-grammar'
+import { mapTokenLiterals, mapTokenLiteralsSafe } from '@shared/lib/token-grammar'
 import { sanitizeName } from '../sanitize'
 
 // ── Types that model the subset of the Postman schema we consume ──────────
@@ -212,15 +212,54 @@ function parseQueryString(url: string): KeyValuePair[] {
   return splitUrlAndParams(url).params
 }
 
-function convertPathParams(url: string): { url: string; converted: boolean } {
-  // Replace :name with {{name}} (only when preceded by /, //, or start-of-string)
+/**
+ * The value a path variable's `url.variable[]` entry gives it: the first
+ * enabled entry with that key; a number or boolean keeps its spelling. An
+ * empty, `null` or missing value is no value.
+ */
+function pathVariableValue(vars: PostmanVariable[] | undefined, name: string): string | undefined {
+  if (!Array.isArray(vars)) return undefined
+  const entry = vars.find((v) => v && v.key === name && v.disabled !== true)
+  if (!entry || entry.value == null) return undefined
+  const value = typeof entry.value === 'string' ? entry.value : String(entry.value)
+  return value === '' ? undefined : value
+}
+
+/**
+ * A value inlined into the URL path: `/`, `?`, `#` and whitespace would change
+ * the URL's structure (or split the request line), so they are encoded; the
+ * rest is written as the collection gives it, and `{{tokens}}` stay verbatim.
+ */
+function encodePathValue(value: string): string {
+  return mapTokenLiterals(value, (literal) =>
+    literal.replace(/[/?#\s]/g, (c) => encodeURIComponent(c))
+  )
+}
+
+/**
+ * Rewrites each `:name` segment (after `/` or at the start): to its
+ * `url.variable` value when it has one, else to `{{name}}`. Returns the names
+ * left as placeholders, in order.
+ */
+function convertPathParams(
+  url: string,
+  vars: PostmanVariable[] | undefined
+): { url: string; placeholders: string[] } {
   const re = /(^|\/)(:)([A-Za-z_][A-Za-z0-9_-]*)/g
-  let converted = false
+  const placeholders: string[] = []
   const next = url.replace(re, (_m, pre: string, _colon: string, name: string) => {
-    converted = true
+    const value = pathVariableValue(vars, name)
+    if (value !== undefined) return `${pre}${encodePathValue(value)}`
+    placeholders.push(name)
     return `${pre}{{${name}}}`
   })
-  return { url: next, converted }
+  return { url: next, placeholders }
+}
+
+/** At most `max` names, quoted or not, joined; the rest become "…". */
+function nameList(names: string[], quote: boolean, max = 10): string {
+  const shown = names.slice(0, max).map((n) => (quote ? `"${n}"` : n))
+  return `${shown.join(', ')}${names.length > max ? ', …' : ''}`
 }
 
 function getUrl(u: PostmanRequest['url']): PostmanUrl {
@@ -519,6 +558,46 @@ function mapScripts(
   return { preRequest, postResponse }
 }
 
+/**
+ * Which script kinds an event list holds, by the rule `mapScripts` applies (enabled,
+ * `prerequest` or `test`, non-empty code). Never throws: it runs on collection and folder
+ * events, outside the per-request `try`, so a malformed `exec` counts as no code.
+ */
+function scriptKinds(events: PostmanEvent[] | undefined): { pre: boolean; test: boolean } {
+  const kinds = { pre: false, test: false }
+  if (!Array.isArray(events)) return kinds
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object' || ev.disabled) continue
+    const exec: unknown = ev.script && typeof ev.script === 'object' ? ev.script.exec : undefined
+    if (typeof exec !== 'string' && !Array.isArray(exec)) continue
+    if (!execToString(exec as PostmanScript['exec']).trim()) continue
+    if (ev.listen === 'prerequest') kinds.pre = true
+    else if (ev.listen === 'test') kinds.test = true
+  }
+  return kinds
+}
+
+/**
+ * The `.http` model has no collection- or folder-level scripts, so those of the collection
+ * root and of each folder are not imported; one warning per container names what was lost.
+ */
+function reportAncestorScripts(
+  events: PostmanEvent[] | undefined,
+  container: string,
+  location: string | undefined,
+  warnings: SchemaImportWarning[]
+): void {
+  const { pre, test } = scriptKinds(events)
+  if (!pre && !test) return
+  const both = pre && test
+  const what = both ? 'Pre-request and test scripts' : pre ? 'Pre-request script' : 'Test script'
+  const message =
+    `${what} of ${container} ${both ? 'were' : 'was'} not imported ` +
+    `(scripts above the request level have no equivalent); ` +
+    `copy ${both ? 'them' : 'it'} into the requests that rely on ${both ? 'them' : 'it'}`
+  warnings.push({ kind: 'script-not-imported', message, ...(location && { location }) })
+}
+
 // ── Variable collection ───────────────────────────────────────────────────
 
 function collectVariables(vars: PostmanVariable[] | undefined, into: Record<string, string>): void {
@@ -542,7 +621,8 @@ interface VisitContext {
   operations: IntermediateOperation[]
   usedByFolder: Map<string, Set<string>>
   envVariables: Record<string, string>
-  pathParamConversions: { count: number; locations: string[] }
+  /** `:name` segments left as `{{name}}` because the collection gave them no value. */
+  pathParamConversions: { count: number; locations: string[]; names: Set<string> }
   responseExamplesIgnored: number
 }
 
@@ -591,12 +671,12 @@ function buildOperation(
   const url = getUrl(request.url)
   const rawUrl = url.raw ?? reconstructUrl(url)
   const baseUrl = stripQuery(rawUrl)
-  const { url: urlWithVars, converted } = convertPathParams(baseUrl)
-  if (converted) {
-    ctx.pathParamConversions.count++
-    if (ctx.pathParamConversions.locations.length < 5) {
-      ctx.pathParamConversions.locations.push(location)
-    }
+  const { url: urlWithVars, placeholders } = convertPathParams(baseUrl, url.variable)
+  if (placeholders.length > 0) {
+    const conv = ctx.pathParamConversions
+    conv.count += placeholders.length
+    for (const name of placeholders) conv.names.add(name)
+    if (conv.locations.length < 5) conv.locations.push(location)
   }
 
   // Headers + query — prefer structured query[], fall back to parsing raw
@@ -633,7 +713,9 @@ function buildOperation(
   const effectiveAuth = request.auth ?? inheritedAuth ?? null
   const authConfig = mapAuth(effectiveAuth, ctx.warnings, location)
 
-  // Scripts (item-level events override folder-level in Postman; we only look at item's events here)
+  // Scripts: only the request's own events. The source format also runs collection- and folder-level
+  // scripts before the request's; those have no equivalent here and are reported as not imported
+  // (`reportAncestorScripts`, called from `importPostman` and `visitItems`).
   const { preRequest, postResponse } = mapScripts(item.event, ctx.warnings, location)
 
   // Responses → warning (aggregate once per operation that has examples)
@@ -714,6 +796,8 @@ function visitItems(
       // Folder
       const folderName = item.name?.trim() || 'folder'
       const nextPath = [...folderPath, folderName]
+      const folderLocation = nextPath.join('/')
+      reportAncestorScripts(item.event, `folder "${folderLocation}"`, folderLocation, ctx.warnings)
       visitItems(item.item, nextPath, effectiveAuth, ctx)
     } else if (item.request) {
       // Request
@@ -784,17 +868,28 @@ export function importPostman(raw: string): {
     operations,
     usedByFolder: new Map(),
     envVariables,
-    pathParamConversions: { count: 0, locations: [] },
+    pathParamConversions: { count: 0, locations: [], names: new Set() },
     responseExamplesIgnored: 0
   }
 
+  const title = parsed.info?.name?.trim() || 'postman-collection'
+
+  reportAncestorScripts(root.event, `collection "${title}"`, undefined, warnings)
   visitItems(root.item, [], root.auth ?? null, ctx)
 
-  if (ctx.pathParamConversions.count > 0) {
+  const conv = ctx.pathParamConversions
+  if (conv.count > 0) {
+    const names = [...conv.names]
+    // Checked against the final variables: a later folder may add the same key.
+    const colliding = names.filter((n) => Object.hasOwn(envVariables, n))
+    const collision =
+      colliding.length > 0
+        ? `; ${nameList(colliding, true)} also name a collection or folder variable, whose value the request will use`
+        : ''
     warnings.push({
       kind: 'path-param-converted',
-      message: `Converted ${ctx.pathParamConversions.count} path parameter(s) from :name to {{name}}`,
-      location: ctx.pathParamConversions.locations.slice(0, 3).join('; ') || undefined
+      message: `Converted ${conv.count} path parameter(s) with no value from :name to {{name}}: ${nameList(names, false)}${collision}`,
+      location: conv.locations.slice(0, 3).join('; ') || undefined
     })
   }
   if (ctx.responseExamplesIgnored > 0) {
@@ -810,8 +905,6 @@ export function importPostman(raw: string): {
       message: `Collected ${varCount} collection variable(s)`
     })
   }
-
-  const title = parsed.info?.name?.trim() || 'postman-collection'
 
   return {
     schema: {

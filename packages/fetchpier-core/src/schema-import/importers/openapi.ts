@@ -105,17 +105,135 @@ export function parseSchemaText(raw: string): AnyDoc {
   return loaded as AnyDoc
 }
 
-function getBaseUrlV3(doc: AnyDoc): string | undefined {
-  const servers = doc['servers'] as Array<{ url?: string }> | undefined
-  return servers && servers[0]?.url ? servers[0].url : undefined
+export interface ImportOpenApiOptions {
+  /**
+   * Where the document was fetched from, when it came from a URL. A relative
+   * server URL (or a Swagger 2 document with no `host`) is resolved against it;
+   * without it, such a base URL is written behind `{{baseUrl}}`.
+   */
+  sourceUrl?: string
 }
 
-function getBaseUrlV2(doc: AnyDoc): string | undefined {
+/** The variable a base URL falls back to when the document gives no location. */
+const BASE_URL_VARIABLE = '{{baseUrl}}'
+
+/** A URL that names its scheme (`https:`, `http:`, …) is absolute. */
+const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:/i
+
+/**
+ * The document location to resolve relative server URLs against: an http(s)
+ * URL without credentials, query or fragment, so none of them ends up in the
+ * written `.http` files. Anything else counts as no location.
+ */
+function documentLocation(sourceUrl: string | undefined): URL | undefined {
+  if (!sourceUrl) return undefined
+  let url: URL
+  try {
+    url = new URL(sourceUrl.trim())
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+  url.username = ''
+  url.password = ''
+  url.search = ''
+  url.hash = ''
+  return url
+}
+
+/**
+ * Turns a server URL as written into the base URL of every request: absolute
+ * URLs as they are; relative ones (RFC 3986 references, relative to the
+ * document per the OpenAPI spec) resolved against the document location, or
+ * else behind `{{baseUrl}}` with a warning.
+ */
+function resolveServerUrl(
+  serverUrl: string,
+  location: URL | undefined,
+  warnings: SchemaImportWarning[]
+): string {
+  if (ABSOLUTE_URL.test(serverUrl)) return serverUrl
+  if (location) {
+    try {
+      return new URL(serverUrl, location).href
+    } catch {
+      // Not resolvable (e.g. a host left as a `{variable}`): fall through.
+    }
+  }
+  if (serverUrl.startsWith('//')) {
+    const assumed = `https:${serverUrl}`
+    warnings.push({
+      kind: 'other',
+      message: `The server URL "${serverUrl}" has no scheme and the document has no URL to take it from; requests use ${assumed}.`
+    })
+    return assumed
+  }
+  const path = serverUrl.replace(/^(\.\/)+/, '').replace(/^\/?/, '/')
+  const base = path === '/' ? BASE_URL_VARIABLE : `${BASE_URL_VARIABLE}${path}`
+  warnings.push({
+    kind: 'other',
+    message: `The server URL "${serverUrl}" is relative and the document has no URL to resolve it against; requests use ${base}. Define baseUrl in an environment.`
+  })
+  return base
+}
+
+/** Replaces each `{name}` with `variables[name].default` (OpenAPI 3 server variables). */
+function substituteServerVariables(
+  serverUrl: string,
+  variables: unknown,
+  warnings: SchemaImportWarning[]
+): string {
+  const defs =
+    variables && typeof variables === 'object' ? (variables as Record<string, unknown>) : {}
+  const missing = new Set<string>()
+  const substituted = serverUrl.replace(/\{([^{}]+)\}/g, (literal, name: string) => {
+    const def = Object.hasOwn(defs, name) ? defs[name] : undefined
+    const value =
+      def && typeof def === 'object' ? (def as Record<string, unknown>)['default'] : undefined
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      return String(value)
+    }
+    missing.add(name)
+    return literal
+  })
+  for (const name of missing) {
+    warnings.push({
+      kind: 'other',
+      message: `The server variable "{${name}}" has no default value; it is left in the URL as written.`
+    })
+  }
+  return substituted
+}
+
+function getBaseUrlV3(
+  doc: AnyDoc,
+  location: URL | undefined,
+  warnings: SchemaImportWarning[]
+): string {
+  const servers = doc['servers']
+  const first: unknown = Array.isArray(servers) ? servers[0] : undefined
+  const server = first && typeof first === 'object' ? (first as Record<string, unknown>) : {}
+  // No server at all means a single server at "/" (OpenAPI 3).
+  const url = typeof server['url'] === 'string' && server['url'] ? server['url'] : '/'
+  return resolveServerUrl(
+    substituteServerVariables(url, server['variables'], warnings),
+    location,
+    warnings
+  )
+}
+
+function getBaseUrlV2(
+  doc: AnyDoc,
+  location: URL | undefined,
+  warnings: SchemaImportWarning[]
+): string {
   const host = doc['host'] as string | undefined
   const basePath = (doc['basePath'] as string | undefined) ?? ''
   const schemes = doc['schemes'] as string[] | undefined
   const scheme = schemes && schemes.length > 0 ? schemes[0] : 'https'
-  if (!host) return undefined
+  // No host means the host serving the documentation (Swagger 2.0): basePath
+  // still applies, relative to the document.
+  if (!host) return resolveServerUrl(basePath || '/', location, warnings)
   return `${scheme}://${host}${basePath}`
 }
 
@@ -569,7 +687,10 @@ function buildOperation(args: {
   }
 }
 
-export async function importOpenApi(raw: string): Promise<{
+export async function importOpenApi(
+  raw: string,
+  options: ImportOpenApiOptions = {}
+): Promise<{
   schema: IntermediateSchema
   warnings: SchemaImportWarning[]
 }> {
@@ -587,7 +708,10 @@ export async function importOpenApi(raw: string): Promise<{
 
   const info = (doc['info'] as { title?: string } | undefined) ?? {}
   const title = info.title ?? 'api'
-  const baseUrl = isV3 ? getBaseUrlV3(doc) : getBaseUrlV2(doc)
+  const location = documentLocation(options.sourceUrl)
+  const baseUrl = isV3
+    ? getBaseUrlV3(doc, location, warnings)
+    : getBaseUrlV2(doc, location, warnings)
   const consumes = isV2 ? ((doc['consumes'] as string[] | undefined) ?? undefined) : undefined
 
   const paths = (doc['paths'] as Record<string, unknown> | undefined) ?? {}

@@ -35,7 +35,12 @@ const ctx = { workspacePath: '/ws', t, pushToast }
 
 const api = {
   history: { get: vi.fn(async (_id: string): Promise<string> => RAW) },
-  filesystem: { fileExists: vi.fn(async (_p: string): Promise<boolean> => true) }
+  filesystem: { fileExists: vi.fn(async (_p: string): Promise<boolean> => true) },
+  request: {
+    parseFile: vi.fn(async (_p: string): Promise<{ requests: unknown[]; requestId?: string }> => ({
+      requests: []
+    }))
+  }
 }
 
 beforeEach(() => {
@@ -46,6 +51,8 @@ beforeEach(() => {
   api.history.get.mockResolvedValue(RAW)
   api.filesystem.fileExists.mockReset()
   api.filesystem.fileExists.mockResolvedValue(true)
+  api.request.parseFile.mockReset()
+  api.request.parseFile.mockRejectedValue(new Error('ENOENT'))
   vi.stubGlobal('window', { api })
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -115,6 +122,123 @@ describe('runHistoryRowAction — repeat', () => {
     expect(tab.filePath).toBeNull()
     expect(tab.request.method).toBe('GET')
     expect(tab.request.url).toBe('https://api.example.com/foo')
+  })
+})
+
+// ISS-0078: with the source tab closed, Repeat opens the source request when its
+// file still holds it (matched by `@id`), else a rebuild that sends no recorded
+// placeholder and warns about what it left out.
+describe('runHistoryRowAction — repeat with the source tab closed', () => {
+  const runFile = (opts: { requestId?: string; sourceFile?: string; head?: string[] }): string =>
+    '# @timestamp: 2026-05-15T14:23:04.123Z\n' +
+    '# @run-id: run-1\n' +
+    (opts.requestId ? `# @request-id: ${opts.requestId}\n` : '') +
+    (opts.sourceFile ? `# @source-file: ${opts.sourceFile}\n` : '') +
+    '# @path-raw: https://api.example.com/foo\n' +
+    '\n' +
+    'POST https://api.example.com/foo HTTP/1.1\n' +
+    (opts.head ?? []).map((h) => `${h}\n`).join('') +
+    '\n' +
+    '### Response\n' +
+    '\n' +
+    'HTTP/1.1 200 OK\n' +
+    '\n' +
+    'ok\n'
+  const parsed = (requestId?: string): { requests: unknown[]; requestId?: string } => ({
+    requests: [{ method: 'POST' }],
+    requestId
+  })
+  const repeat = (c = ctx): Promise<void> =>
+    runHistoryRowAction({ kind: 'repeat', entryId: 'run-1' }, c)
+  type Rebuilt = { headers: { key: string }[]; bodyType: string; body: string }
+  const rebuilt = (): Rebuilt => {
+    const tab = opened() as { filePath: unknown; request: Rebuilt }
+    expect(tab.filePath).toBeNull()
+    return tab.request
+  }
+
+  it("opens the source file when its @id is the run's request id", async () => {
+    api.history.get.mockResolvedValue(
+      runFile({ requestId: 'req-1', sourceFile: 'requests/a/foo.http' })
+    )
+    api.request.parseFile.mockResolvedValue(parsed('req-1'))
+    await repeat()
+    expect(api.request.parseFile).toHaveBeenCalledWith('/ws/requests/a/foo.http')
+    expect(opened()).toEqual({ title: 'foo', filePath: '/ws/requests/a/foo.http' })
+    expect(pushToast).not.toHaveBeenCalled()
+  })
+
+  it('opens a source file that has no @id (its runs are matched by path)', async () => {
+    api.history.get.mockResolvedValue(
+      runFile({ requestId: 'tab-generated', sourceFile: 'requests/foo.http' })
+    )
+    api.request.parseFile.mockResolvedValue(parsed(undefined))
+    await repeat({ ...ctx, workspacePath: 'C:\\ws' })
+    expect(api.request.parseFile).toHaveBeenCalledWith('C:\\ws\\requests\\foo.http')
+    expect(opened()).toEqual({ title: 'foo', filePath: 'C:\\ws\\requests\\foo.http' })
+  })
+
+  it.each([
+    ['holds another request (@id differs)', async () => parsed('req-other')],
+    ['holds no request', async () => ({ requests: [], requestId: 'req-1' })],
+    [
+      'is gone or does not parse',
+      async (): Promise<never> => {
+        throw new Error('ENOENT')
+      }
+    ]
+  ])('rebuilds the run when the source file %s', async (_label, impl) => {
+    api.history.get.mockResolvedValue(
+      runFile({ requestId: 'req-1', sourceFile: 'requests/foo.http' })
+    )
+    api.request.parseFile.mockImplementation(impl)
+    await repeat()
+    expect(api.request.parseFile).toHaveBeenCalledTimes(1)
+    rebuilt()
+  })
+
+  it.each([
+    ['carries no request id (a CLI run)', { sourceFile: 'requests/foo.http' }],
+    ['has no source file', { requestId: 'req-1' }],
+    ['names a path outside the workspace', { requestId: 'req-1', sourceFile: '../outside.http' }],
+    ['names an absolute path', { requestId: 'req-1', sourceFile: '/etc/outside.http' }]
+  ])('rebuilds without reading any file when the run %s', async (_label, opts) => {
+    api.history.get.mockResolvedValue(runFile(opts))
+    api.request.parseFile.mockResolvedValue(parsed('req-1'))
+    await repeat()
+    expect(api.request.parseFile).not.toHaveBeenCalled()
+    rebuilt()
+  })
+
+  it('leaves out the redacted credential, the cookie and the file body, and warns once', async () => {
+    api.history.get.mockResolvedValue(
+      runFile({
+        head: [
+          'Authorization: Bearer <redacted>',
+          'Cookie: sid=1',
+          'Content-Type: image/png',
+          'Accept: */*',
+          '',
+          '<bytes of abc__img.png — 1.2 MB>'
+        ]
+      })
+    )
+    await repeat()
+    const request = rebuilt()
+    expect(request.headers.map((h) => h.key)).toEqual(['Accept'])
+    expect([request.bodyType, request.body]).toEqual(['none', ''])
+    expect(pushToast).toHaveBeenCalledTimes(1)
+    expect(pushToast).toHaveBeenCalledWith('history.repeatPartialRestore', {
+      type: 'info',
+      durationMs: 10_000
+    })
+  })
+
+  it('does not warn when the rebuild leaves nothing out', async () => {
+    api.history.get.mockResolvedValue(runFile({ head: ['Accept: */*'] }))
+    await repeat()
+    rebuilt()
+    expect(pushToast).not.toHaveBeenCalled()
   })
 })
 

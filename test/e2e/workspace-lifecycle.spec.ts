@@ -164,4 +164,51 @@ test.describe('workspace lifecycle', () => {
     // …and the dead entry is removed from the recent list.
     await expect(recentButton).toBeHidden({ timeout: 10_000 })
   })
+
+  // WATCH-012 (ISS-0256). Quitting while the watcher still walks a large tree
+  // must exit cleanly. Before the fix the walk kept scheduling timers while the
+  // main process tore down, which threw inside the runtime's timer queue and
+  // raised the uncaught-exception dialog instead of exiting.
+  test('quitting while the watcher scans a large tree exits cleanly', async () => {
+    ctx = await launchApp({ fixture: 'default' })
+    const { window: page, workspace, app } = ctx
+    if (!workspace) throw new Error('expected default fixture to be copied')
+
+    // A tree wide and deep enough that the walk is still running at quit time.
+    const bulk = join(workspace.path, 'requests', 'bulk')
+    for (let i = 0; i < 40; i++) {
+      for (let j = 0; j < 40; j++) {
+        const dir = join(bulk, `c${i}`, `s${j}`)
+        await fs.mkdir(dir, { recursive: true })
+        await fs.writeFile(join(dir, 'r.http'), 'GET https://example.test/\n')
+      }
+    }
+
+    const child = app.process()
+    let stderr = ''
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString()
+    })
+    const exited = new Promise<number | null>((resolve) => {
+      child.once('exit', (code) => resolve(code))
+    })
+
+    const recentButton = page.getByRole('button', { name: basename(workspace.path) })
+    await expect(recentButton).toBeVisible({ timeout: 15_000 })
+    await recentButton.click()
+    await expect(page.getByRole('treeitem', { name: 'get-httpbin' })).toBeVisible({
+      timeout: 30_000
+    })
+
+    // Quit right away, as the user would: the same path `app.quit()` takes.
+    await app.evaluate(({ app: electronApp }) => electronApp.quit())
+    const code = await Promise.race([
+      exited,
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 20_000))
+    ])
+    if (code === 'hung') child.kill('SIGKILL')
+
+    expect(stderr).not.toMatch(/A JavaScript error occurred in the main process|Uncaught/)
+    expect(code).toBe(0)
+  })
 })

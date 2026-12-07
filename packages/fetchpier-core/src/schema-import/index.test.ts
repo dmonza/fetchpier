@@ -528,3 +528,65 @@ describe('detectFormat — numeric OpenAPI version', () => {
     expect(detectFormat(text)).toBe(expected)
   })
 })
+
+describe('SCHEMA-008 — A relative server URL resolves against the document URL', () => {
+  const DOC = JSON.stringify({
+    openapi: '3.0.3',
+    info: { title: 'Relative', version: '1' },
+    servers: [{ url: '/api/{version}', variables: { version: { default: 'v3' } } }],
+    paths: {
+      '/pets': { get: { operationId: 'listPets', responses: { '200': { description: 'ok' } } } }
+    }
+  })
+
+  let server: http.Server
+  let origin: string
+
+  beforeEach(async () => {
+    server = http.createServer((req, res) => {
+      if (req.url?.startsWith('/specs/openapi.json')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(DOC)
+      } else {
+        res.writeHead(404).end()
+      }
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    origin = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`
+  })
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  async function firstLine(result: SchemaImportResult): Promise<string> {
+    const content = await fs.readFile(
+      path.join(result.collectionPath, 'default', 'listPets.http'),
+      'utf8'
+    )
+    return content.split('\n').find((l) => /^GET /.test(l)) ?? ''
+  }
+
+  it('a URL import writes the URL resolved against the document, without its query', async () => {
+    const result = await importSchema(
+      {
+        source: { kind: 'url', value: `${origin}/specs/openapi.json?access=abc` },
+        format: 'auto',
+        targetFolder: path.join(workspace, 'requests'),
+        collectionName: 'relative',
+        conflictStrategy: 'abort'
+      },
+      workspace
+    )
+    expect(await firstLine(result)).toBe(`GET ${origin}/api/v3/pets`)
+    expect(result.warnings.filter((w) => w.kind === 'other')).toEqual([])
+  })
+
+  it('a text import of the same document writes {{baseUrl}} and reports why', async () => {
+    const result = await importText(DOC, 'relative')
+    expect(await firstLine(result)).toBe('GET {{baseUrl}}/api/v3/pets')
+    const other = result.warnings.filter((w) => w.kind === 'other')
+    expect(other).toHaveLength(1)
+    expect(other[0].message).toContain('{{baseUrl}}/api/v3')
+  })
+})

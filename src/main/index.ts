@@ -86,6 +86,7 @@ import {
 import { createRendererUrlPolicy } from './security/renderer-origin'
 import { installIpcSenderGuard } from './security/ipc-sender-guard'
 import { installPermissionPolicy } from './security/permissions'
+import { installQuitCleanup } from './quit-cleanup'
 
 /**
  * True only for the app's own renderer documents (the packaged `index.html` /
@@ -193,6 +194,10 @@ async function loadDeferredHandlers(): Promise<void> {
     treeStore.flushSync()
     workspaceStore.flushSync()
   }
+
+  // Captured the same way for the quit cleanup (ISS-0256): already loaded by
+  // the workspace handlers, so this resolves from cache.
+  stopWatcherOnQuit = (await import('./watcher')).stopWatcher
 }
 
 /**
@@ -201,6 +206,12 @@ async function loadDeferredHandlers(): Promise<void> {
  * there is nothing to flush, because no interface state has been written yet.
  */
 let flushPendingState: (() => void) | null = null
+
+/**
+ * Set once the deferred modules are loaded, like `flushPendingState`. Null
+ * before that, when no workspace can be open and so no watcher can be running.
+ */
+let stopWatcherOnQuit: (() => Promise<void>) | null = null
 
 /**
  * Resolves once every deferred handler is registered. The renderer's bridge
@@ -426,3 +437,9 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   flushPendingState?.()
 })
+
+// Stop the workspace watcher before the process tears down (ISS-0256). A
+// watcher still walking the tree keeps scheduling timers, and one scheduled
+// while the runtime is being freed throws and raises the uncaught-exception
+// dialog. `will-quit` is held until the stop settles, capped so quit never hangs.
+installQuitCleanup(app, () => stopWatcherOnQuit)

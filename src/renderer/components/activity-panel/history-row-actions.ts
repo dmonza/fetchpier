@@ -1,7 +1,10 @@
 import { useRequestStore } from '../../stores/request'
 import type { ActivityPanelRowAction, HistoryEntry } from '../../../shared/types'
 import { historyEntryFromRaw } from '../../../shared/lib/activity-log'
-import { historyRepeatRequest, historyViewRequest } from './history-request'
+import { isRelativeSourcePath } from '../../../shared/lib/activity-panel-row-action'
+import type { ToastType } from '../../stores/toast'
+import { basenameOfPath } from '../../lib/path'
+import { historyRepeatRebuild, historyViewRequest } from './history-request'
 
 /**
  * The History row actions — Open, Raw .http, Repeat, Open source file — run in
@@ -16,7 +19,7 @@ export interface HistoryRowActionContext {
   /** The open workspace; every action is a no-op without one. */
   workspacePath: string | null
   t: (key: string, options?: Record<string, unknown>) => string
-  pushToast: (message: string, options: { type: 'error' }) => void
+  pushToast: (message: string, options: { type: ToastType; durationMs?: number }) => void
 }
 
 /** Workspace-relative `@source-file` → absolute path on the current OS. */
@@ -52,22 +55,66 @@ function openView(entry: HistoryEntry): void {
   })
 }
 
-function openRepeat(entry: HistoryEntry, workspacePath: string): void {
+/**
+ * Whether the run's source file still holds the request the run sent (ISS-0078).
+ * The request is identified by its `@id`, never by its position in the file. A
+ * file with no `@id` (hand-written, never saved by the app) is matched by
+ * path, as the History chips match its runs (ISS-0081): the desktop sends only
+ * a file's first request. A run with no request id (a CLI run, possibly another
+ * request of a multi-request file) is never matched. A file that is gone or
+ * does not parse is not matched either.
+ */
+async function sourceHoldsRun(entry: HistoryEntry, absSourceFile: string): Promise<boolean> {
+  if (!entry.requestId) return false
+  try {
+    const parsed = await window.api.request.parseFile(absSourceFile)
+    if (parsed.requests.length === 0) return false
+    return parsed.requestId === undefined || parsed.requestId === entry.requestId
+  } catch (err) {
+    console.error('[HistoryList] Repeat could not read the source request:', err)
+    return false
+  }
+}
+
+async function openRepeat(
+  entry: HistoryEntry,
+  workspacePath: string,
+  ctx: HistoryRowActionContext
+): Promise<void> {
+  const safeSource =
+    entry.sourceFile && isRelativeSourcePath(entry.sourceFile) ? entry.sourceFile : null
+  const absSourceFile = safeSource ? resolveSourceAbsPath(safeSource, workspacePath) : null
   const { openTab, tabs } = useRequestStore.getState()
-  const absSourceFile = entry.sourceFile
-    ? resolveSourceAbsPath(entry.sourceFile, workspacePath)
-    : null
   if (absSourceFile && tabs.some((t) => t.filePath === absSourceFile)) {
     openTab({ filePath: absSourceFile })
     return
   }
+  if (absSourceFile && (await sourceHoldsRun(entry, absSourceFile))) {
+    useRequestStore.getState().openTab({
+      title: basenameOfPath(absSourceFile).replace(/\.http$/, ''),
+      filePath: absSourceFile
+    })
+    return
+  }
+  // The source cannot be opened: rebuild the run, without what its file does
+  // not hold (the credential, the cookies, file bodies), and say so.
+  const { request, omitted } = historyRepeatRebuild(entry)
   const { method, url } = entry.request
-  openTab({
+  useRequestStore.getState().openTab({
     title: `${method} ${url.slice(0, 30)}`,
     filePath: null,
-    request: historyRepeatRequest(entry)
+    request
   })
+  if (omitted.length > 0) {
+    ctx.pushToast(ctx.t('history.repeatPartialRestore'), {
+      type: 'info',
+      durationMs: PARTIAL_RESTORE_TOAST_MS
+    })
+  }
 }
+
+/** Longer than the default: the user has to act on it before sending. */
+const PARTIAL_RESTORE_TOAST_MS = 10_000
 
 async function openRaw(
   action: Extract<ActivityPanelRowAction, { kind: 'raw' }>,
@@ -131,7 +178,7 @@ export async function runHistoryRowAction(
     }
     case 'repeat': {
       const entry = await readEntry(action.entryId)
-      if (entry) openRepeat(entry, workspacePath)
+      if (entry) await openRepeat(entry, workspacePath, ctx)
       return
     }
     case 'raw':
