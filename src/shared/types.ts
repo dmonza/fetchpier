@@ -299,20 +299,31 @@ export interface UnresolvedVariableWarning {
   name: string
 }
 
-/** Why the jar refused a cookie a response offered. */
-export type CookieRejectionReason =
+/**
+ * Why the jar refused a cookie a response offered. The runtime list lets the
+ * locales and the CLI be checked for a text per reason.
+ */
+export const COOKIE_REJECTION_REASONS = [
   /** The `Domain` attribute names a domain the offering host does not belong to. */
-  | 'DOMAIN_MISMATCH'
+  'DOMAIN_MISMATCH',
   /** The `Domain` attribute names a public suffix, which would match every host under it. */
-  | 'PUBLIC_SUFFIX'
-  /** The name carries a reserved security prefix whose rules the attributes violate. */
-  | 'PREFIX_VIOLATION'
+  'PUBLIC_SUFFIX',
+  /**
+   * The name carries a reserved security prefix (`__Secure-`, `__Host-`) whose
+   * rules it does not satisfy: its attributes, or a non-secure offering origin.
+   */
+  'PREFIX_VIOLATION',
   /** Would replace a stored `Secure` cookie, but arrived over an insecure connection. */
-  | 'INSECURE_OVERWRITE'
+  'INSECURE_OVERWRITE',
+  /** Carries `Secure`, but was offered by a non-secure origin (plain HTTP, not loopback). */
+  'INSECURE_ORIGIN',
   /** The header could not be parsed into a name/value pair. */
-  | 'MALFORMED'
+  'MALFORMED',
   /** The jar refused it for a reason this build does not classify. */
-  | 'REJECTED'
+  'REJECTED'
+] as const
+
+export type CookieRejectionReason = (typeof COOKIE_REJECTION_REASONS)[number]
 
 /**
  * REQ-0115: a cookie a response offered and the jar did not store. Advisory —

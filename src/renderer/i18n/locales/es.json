@@ -504,8 +504,9 @@
       "reason": {
         "DOMAIN_MISMATCH": "su Domain nombra un host sobre el que este servidor no tiene autoridad",
         "PUBLIC_SUFFIX": "su Domain es un sufijo público, que matchearía todos los hosts que cuelgan de él",
-        "PREFIX_VIOLATION": "su nombre lleva un prefijo de seguridad reservado cuyas reglas sus atributos no cumplen",
+        "PREFIX_VIOLATION": "su nombre lleva un prefijo de seguridad reservado cuyas reglas no cumple (sus atributos, o la conexión insegura por la que llegó)",
         "INSECURE_OVERWRITE": "llegó por una conexión insegura y habría reemplazado una cookie Secure",
+        "INSECURE_ORIGIN": "está marcada Secure pero llegó por una conexión insegura",
         "MALFORMED": "no se pudo parsear el header Set-Cookie",
         "REJECTED": "el cookie jar la rechazó"
       },

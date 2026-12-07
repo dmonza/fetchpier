@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import en from './locales/en.json'
 import es from './locales/es.json'
-import { SCHEMA_IMPORT_WARNING_KINDS } from '../../shared/types'
+import { COOKIE_REJECTION_REASONS, SCHEMA_IMPORT_WARNING_KINDS } from '../../shared/types'
 import { FINDING_CATEGORIES, FINDING_RULES, FINDING_SEVERITIES } from '../../shared/lib/findings'
 
 const locales = { en, es } as const
@@ -56,6 +56,11 @@ describe.each(Object.entries(locales))('%s locale', (_name, locale) => {
 
   it('includes the unresolved-reference warning kind', () => {
     expect(SCHEMA_IMPORT_WARNING_KINDS).toContain('unresolved-ref')
+  })
+
+  // A rejection reason without its text would render as a raw key in the Cookies tab.
+  it.each([...COOKIE_REJECTION_REASONS])('explains the cookie rejection reason %s', (reason) => {
+    expect(keys).toContain(`response.cookies.reason.${reason}`)
   })
 
   it('defines the license-block chrome keys', () => {

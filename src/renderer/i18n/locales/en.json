@@ -504,8 +504,9 @@
       "reason": {
         "DOMAIN_MISMATCH": "its Domain names a host this server has no authority over",
         "PUBLIC_SUFFIX": "its Domain is a public suffix, which would match every host under it",
-        "PREFIX_VIOLATION": "its name carries a reserved security prefix whose rules its attributes do not satisfy",
+        "PREFIX_VIOLATION": "its name carries a reserved security prefix whose rules it does not satisfy (its attributes, or the insecure connection it arrived over)",
         "INSECURE_OVERWRITE": "it arrived over an insecure connection and would have replaced a Secure cookie",
+        "INSECURE_ORIGIN": "it is marked Secure but arrived over an insecure connection",
         "MALFORMED": "the Set-Cookie header could not be parsed",
         "REJECTED": "the cookie jar refused it"
       },

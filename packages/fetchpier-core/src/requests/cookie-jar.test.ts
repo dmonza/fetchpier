@@ -850,6 +850,111 @@ describe('REQ-0115 — security-prefixed names (CA-10)', () => {
   })
 })
 
+describe('ISS-0040 — a non-secure origin may not set a Secure or security-prefixed cookie', () => {
+  const INSECURE = 'http://example.test/login'
+
+  it.each([
+    ['sid=1; Secure; Path=/', 'sid', 'INSECURE_ORIGIN'],
+    ['sid=1; Secure; Max-Age=0', 'sid', 'INSECURE_ORIGIN'],
+    ['__Secure-a=1; Secure', '__Secure-a', 'PREFIX_VIOLATION'],
+    ['__Host-a=1; Secure; Path=/', '__Host-a', 'PREFIX_VIOLATION'],
+    ['__secure-a=1; Secure', '__secure-a', 'PREFIX_VIOLATION'],
+    ['__HOST-a=1; Secure; Path=/', '__HOST-a', 'PREFIX_VIOLATION'],
+    ['__Secure-a=1', '__Secure-a', 'PREFIX_VIOLATION']
+  ])('refuses %s over plain HTTP from a non-local host', async (header, name, reason) => {
+    const res = await captureFromResponse('dev', INSECURE, [header])
+    expect(res.accepted).toEqual([])
+    expect(res.rejected).toEqual([{ name, host: 'example.test', reason }])
+    expect(await list('dev')).toEqual([])
+    expect(await getCookieHeaderFor('dev', 'https://example.test/account')).toBe('')
+  })
+
+  it('keeps the other cookies of the same response', async () => {
+    const res = await captureFromResponse('dev', INSECURE, ['sid=1; Secure', 'theme=dark'])
+    expect(res.rejected.map((r) => r.name)).toEqual(['sid'])
+    expect(res.accepted.map((c) => c.name)).toEqual(['theme'])
+  })
+
+  it('an insecure Secure cookie cannot replace a stored secure one (guard bypass)', async () => {
+    await captureFromResponse('dev', 'https://example.test/', ['sid=safe; Secure; Path=/'])
+    const res = await captureFromResponse('dev', 'http://example.test/', [
+      'sid=evil; Secure; Path=/',
+      '__Host-h=1; Secure; Path=/'
+    ])
+    expect(res.rejected.map((r) => r.reason)).toEqual(['INSECURE_ORIGIN', 'PREFIX_VIOLATION'])
+    expect(await getCookieHeaderFor('dev', 'https://example.test/account')).toBe('sid=safe')
+  })
+
+  it.each([
+    'https://example.test/',
+    'http://localhost:3000/',
+    'http://app.localhost/',
+    'http://127.0.0.1:3000/',
+    'http://127.0.0.2/',
+    'http://127.255.255.254/',
+    'http://[::1]:8080/'
+  ])('accepts Secure and prefixed cookies from a secure or loopback origin: %s', async (url) => {
+    const res = await captureFromResponse('dev', url, [
+      'sid=1; Secure; Path=/',
+      '__Host-a=1; Secure; Path=/'
+    ])
+    expect(res.rejected).toEqual([])
+    expect(res.accepted).toHaveLength(2)
+  })
+
+  it.each([
+    'http://10.0.0.1/',
+    'http://128.0.0.1/',
+    'http://localhost.example.test/',
+    'ws://example.test/'
+  ])('treats %s as a non-secure origin', async (url) => {
+    const res = await captureFromResponse('dev', url, ['sid=1; Secure; Path=/'])
+    expect(res.rejected[0]?.reason).toBe('INSECURE_ORIGIN')
+  })
+
+  it('the per-hop session refuses them too, records them as offered and not stored', async () => {
+    await captureFromResponse('dev', 'https://example.test/', ['sid=safe; Secure; Path=/'])
+    const session = await openCookieSession('dev')
+    session.capture(INSECURE, [
+      'sid=evil; Secure; Path=/',
+      '__Secure-a=1; Secure; Path=/',
+      '__Host-b=1; Secure; Path=/',
+      'theme=dark; Path=/'
+    ])
+    expect(session.rejected).toEqual([
+      { name: 'sid', host: 'example.test', reason: 'INSECURE_ORIGIN' },
+      { name: '__Secure-a', host: 'example.test', reason: 'PREFIX_VIOLATION' },
+      { name: '__Host-b', host: 'example.test', reason: 'PREFIX_VIOLATION' }
+    ])
+    expect(session.offered.map((s) => [s.name, s.stored])).toEqual([
+      ['sid', false],
+      ['__Secure-a', false],
+      ['__Host-b', false],
+      ['theme', true]
+    ])
+    expect(session.headerFor('https://example.test/account')).toBe('sid=safe; theme=dark')
+    await session.flush()
+    expect(await getCookieHeaderFor('dev', 'https://example.test/account')).toBe(
+      'sid=safe; theme=dark'
+    )
+  })
+
+  it('the per-hop session accepts them from a loopback origin in 127.0.0.0/8', async () => {
+    const session = await openCookieSession('dev')
+    session.capture('http://127.0.0.2/login', ['sid=1; Secure; Path=/'])
+    expect(session.rejected).toEqual([])
+    expect(session.offered[0]?.stored).toBe(true)
+    expect(session.headerFor('http://127.0.0.2/x')).toBe('sid=1')
+  })
+
+  it('matchesRequest agrees with what is sent: all of 127.0.0.0/8 is loopback', () => {
+    const local = baseCookie({ secure: true, domain: '127.0.0.2' })
+    expect(matchesRequest(local, 'http://127.0.0.2/')).toBe(true)
+    const lan = baseCookie({ secure: true, domain: '10.0.0.1' })
+    expect(matchesRequest(lan, 'http://10.0.0.1/')).toBe(false)
+  })
+})
+
 describe('REQ-0115 — the cross-site attribute is fidelity, not a filter', () => {
   it('sends a Strict cookie like any other (CA-11)', async () => {
     await captureFromResponse('dev', 'https://example.test/', ['sid=1; SameSite=Strict'])

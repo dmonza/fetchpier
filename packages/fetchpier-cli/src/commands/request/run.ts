@@ -196,7 +196,7 @@ function describeWarning(relPath: string, w: ExecutionWarning): string {
  * the cookie they expected, and "domain-match failed per §5.3" tells them
  * nothing actionable.
  */
-function describeCookieRejection(
+export function describeCookieRejection(
   name: string,
   host: string,
   reason: CookieRejectionReason
@@ -208,9 +208,11 @@ function describeCookieRejection(
     case 'PUBLIC_SUFFIX':
       return `${which} was rejected: its Domain is a public suffix, which would match every host under it.`
     case 'PREFIX_VIOLATION':
-      return `${which} was rejected: its name carries a reserved security prefix whose rules its attributes do not satisfy.`
+      return `${which} was rejected: its name carries a reserved security prefix whose rules it does not satisfy (its attributes, or the insecure connection it arrived over).`
     case 'INSECURE_OVERWRITE':
       return `${which} was rejected: it arrived over an insecure connection and would have replaced a Secure cookie.`
+    case 'INSECURE_ORIGIN':
+      return `${which} was rejected: it is marked Secure but arrived over an insecure connection.`
     case 'MALFORMED':
       return `${which} was rejected: the Set-Cookie header could not be parsed.`
     default:

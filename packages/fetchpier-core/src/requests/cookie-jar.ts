@@ -30,8 +30,10 @@ const COOKIES_FILE = 'cookies.json'
  * REQ-0115 — the jar delegates every RFC 6265 decision (which cookies may be
  * stored, which match a URL, when they expire) to the specification's reference
  * implementation, and keeps ownership of the workspace file format, the record
- * identity (`id`, `source`) and the one storage rule the library does not
- * implement: "leave secure cookies alone" (see `isSecureOverwrite`).
+ * identity (`id`, `source`) and the two RFC 6265bis storage rules the library
+ * does not implement: a non-secure origin may not set a `Secure` or
+ * security-prefixed cookie (see `insecureOriginReason`), and "leave secure
+ * cookies alone" (see `isSecureOverwrite`).
  *
  * The library jar is built **per operation**, never cached. That is deliberate:
  * every operation already reads and writes the file, which is what makes the
@@ -250,15 +252,40 @@ export function matchesRequest(cookie: Cookie, requestUrl: string, now = Date.no
 
 /**
  * Whether the connection counts as secure for cookie purposes. Mirrors the
- * library's `allowSecureOnLocal` default (`true`): a loopback host over plain
- * HTTP is treated as a secure context, without which `Secure` cookies would be
- * untestable and unusable against a local target — the primary way this product
- * is used.
+ * library's `isPotentiallyTrustworthy` with its `allowSecureOnLocal` default
+ * (`true`), which is what decides what the library **sends**, so capture and
+ * send agree: https/wss, `localhost`, `*.localhost`, any IPv4 in 127.0.0.0/8
+ * and `::1`. A loopback host over plain HTTP is treated as a secure context,
+ * without which `Secure` cookies would be untestable and unusable against a
+ * local target — the primary way this product is used. The WHATWG URL parser
+ * has already canonicalized the host (`127.1` → `127.0.0.1`, IPv6 compressed).
  */
 function isSecureContext(url: URL): boolean {
   if (url.protocol === 'https:' || url.protocol === 'wss:') return true
-  const h = url.hostname.toLowerCase()
-  return h === 'localhost' || h.endsWith('.localhost') || h === '127.0.0.1' || h === '[::1]'
+  let h = url.hostname.toLowerCase().replace(/\.+$/, '')
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1)
+  if (h === '::1') return true
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) return h.split('.')[0] === '127'
+  return h === 'localhost' || h.endsWith('.localhost')
+}
+
+/** RFC 6265bis cookie-name prefixes, matched case-insensitively as browsers do. */
+const SECURITY_PREFIX = /^__(secure|host)-/i
+
+/**
+ * RFC 6265bis storage model: a non-secure origin may not set a cookie whose
+ * secure-only flag is set, nor one whose name carries a security prefix. The
+ * library implements neither (its prefix checks look at attributes only), and
+ * without this an insecure response could plant a `Secure` cookie that is
+ * later sent over https, or replace a stored secure one — the overwrite guard
+ * deliberately skips an incoming `Secure` cookie. Returns the reason to report,
+ * or `null` when the cookie may go on to the delegation.
+ */
+function insecureOriginReason(incoming: LibCookie, requestUrl: URL): CookieRejectionReason | null {
+  if (isSecureContext(requestUrl)) return null
+  if (SECURITY_PREFIX.test(incoming.key)) return 'PREFIX_VIOLATION'
+  if (incoming.secure) return 'INSECURE_ORIGIN'
+  return null
 }
 
 // ── Public API ──────────────────────────────────────────────────────────────
@@ -491,6 +518,11 @@ export async function captureFromResponse(
         result.rejected.push({ name: nameFromRawHeader(header), host, reason: 'MALFORMED' })
         continue
       }
+      const originReason = insecureOriginReason(parsed, url)
+      if (originReason) {
+        result.rejected.push({ name: parsed.key, host, reason: originReason })
+        continue
+      }
       if (isSecureOverwrite(parsed, url, stored.cookies)) {
         result.rejected.push({ name: parsed.key, host, reason: 'INSECURE_OVERWRITE' })
         continue
@@ -665,6 +697,12 @@ export async function openCookieSession(
         }
         offered.push(snapshot)
 
+        const originReason = insecureOriginReason(incoming, parsed)
+        if (originReason) {
+          snapshot.stored = false
+          rejected.push({ name: incoming.key, host, reason: originReason })
+          continue
+        }
         if (isSecureOverwrite(incoming, parsed, guardBaseline)) {
           snapshot.stored = false
           rejected.push({ name: incoming.key, host, reason: 'INSECURE_OVERWRITE' })
