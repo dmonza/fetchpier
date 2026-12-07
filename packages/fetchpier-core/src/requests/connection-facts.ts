@@ -72,6 +72,7 @@ interface TlsSocketLike {
   getProtocol?: () => unknown
   getCipher?: () => unknown
   getPeerCertificate?: (detailed?: boolean) => unknown
+  isSessionReused?: () => unknown
 }
 
 function authorizationCode(value: unknown): string | undefined {
@@ -141,4 +142,34 @@ export function connectionFactsOf(socket: unknown): ConnectionFacts {
     }
   }
   return facts
+}
+
+/** Whether the socket says it resumed an earlier TLS session; anything else is "no". */
+function sessionReused(socket: unknown): boolean {
+  if (!socket || typeof socket !== 'object') return false
+  try {
+    const reused = (socket as TlsSocketLike).isSessionReused
+    return typeof reused === 'function' && reused.call(socket) === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The facts an origin keeps after `socket` connected to it, given what the same
+ * send `previous`ly stored for that origin. The last connection wins, with one
+ * exception: a connection that resumed a TLS session reports no peer
+ * certificate, so it has no TLS facts of its own; when the socket says it
+ * resumed and the stored facts have TLS (the full handshake of that session,
+ * the only one whose ticket this send's connector holds), those are kept and
+ * only the remote address is the new connection's. A connection whose TLS facts
+ * are unreadable for any other reason still reports none.
+ */
+export function observeConnection(
+  previous: ConnectionFacts | undefined,
+  socket: unknown
+): ConnectionFacts {
+  const facts = connectionFactsOf(socket)
+  if (facts.tls || !previous?.tls || !sessionReused(socket)) return facts
+  return { ...facts, tls: previous.tls }
 }

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { runFpScript } from './fp-sandbox'
 import { MAX_XML_BYTES } from './xml-parser'
+import { decodeResponseText } from '../requests/decode-text'
 import type { HttpRequest, HttpResponse } from '@shared/types'
 
 function baseRequest(overrides: Partial<HttpRequest> = {}): HttpRequest {
@@ -328,6 +329,20 @@ describe('runFpScript — post-response', () => {
       script: `fp.test("id", () => { fp.expect(fp.response.json().id).to.equal(1); });`,
       request: baseRequest(),
       response: baseResponse,
+      environment: {},
+      variables: {}
+    })
+    expect(outcome.result.testResults[0].passed).toBe(true)
+  })
+
+  // ISS-0011: the engine decodes the body before the sandbox sees it, dropping a BOM.
+  it('response.json parses a body the engine decoded from BOM-prefixed bytes', () => {
+    const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"id":1}')])
+    const outcome = runFpScript({
+      phase: 'post-response',
+      script: `fp.test("id", () => { fp.expect(fp.response.json().id).to.equal(1); });`,
+      request: baseRequest(),
+      response: { ...baseResponse, body: decodeResponseText(bytes, 'application/json').text },
       environment: {},
       variables: {}
     })

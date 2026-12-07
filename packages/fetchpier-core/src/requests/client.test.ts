@@ -309,6 +309,51 @@ describe('sendRequest', () => {
     expect(result.binaryHint).toBe(true)
   })
 
+  // ISS-0011: the body text honors a BOM and the declared charset.
+  it('drops a leading UTF-8 BOM from a JSON body, keeping the byte count', async () => {
+    const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"a":1}')])
+    mockRequest.mockResolvedValueOnce(
+      makeResponse(200, { 'content-type': 'application/json' }, bytes)
+    )
+    const result = await sendRequest({ method: 'GET', url: 'https://example.com', headers: {} })
+    expect(JSON.parse(result.body)).toEqual({ a: 1 })
+    expect(result.sizeBytes).toBe(bytes.length)
+    expect(result.binaryHint).toBeUndefined()
+  })
+
+  it('decodes a body by its declared charset, with no binary hint', async () => {
+    const bytes = Buffer.from('Mañana café', 'latin1')
+    mockRequest.mockResolvedValueOnce(
+      makeResponse(200, { 'content-type': 'text/html; charset=iso-8859-1' }, bytes)
+    )
+    const result = await sendRequest({ method: 'GET', url: 'https://example.com', headers: {} })
+    expect(result.body).toBe('Mañana café')
+    expect(result.sizeBytes).toBe(bytes.length)
+    expect(result.binaryHint).toBeUndefined()
+  })
+
+  it('reads a UTF-16 body from its BOM and does not hint it as binary', async () => {
+    const bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('{"a":1}', 'utf16le')])
+    mockRequest.mockResolvedValueOnce(
+      makeResponse(200, { 'content-type': 'application/json' }, bytes)
+    )
+    const result = await sendRequest({ method: 'GET', url: 'https://example.com', headers: {} })
+    expect(result.body).toBe('{"a":1}')
+    expect(result.binaryHint).toBeUndefined()
+  })
+
+  it('still hints non-UTF-8 bytes under an unknown charset label', async () => {
+    mockRequest.mockResolvedValueOnce(
+      makeResponse(
+        200,
+        { 'content-type': 'application/x-thing; charset=bogus-9' },
+        Buffer.from([0x81, 0xa1, 0xff, 0xfe, 0x92])
+      )
+    )
+    const result = await sendRequest({ method: 'GET', url: 'https://example.com', headers: {} })
+    expect(result.binaryHint).toBe(true)
+  })
+
   it.each([
     ['UTF-8 text', Buffer.from('{"name":"José 日本 😀"}')],
     ['an empty body', Buffer.alloc(0)]

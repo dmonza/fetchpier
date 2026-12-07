@@ -9,7 +9,7 @@ import {
 } from 'undici'
 import { Readable } from 'node:stream'
 import { STATUS_CODES } from 'node:http'
-import { connectionFactsOf, type ConnectionFacts } from './connection-facts'
+import { observeConnection, type ConnectionFacts } from './connection-facts'
 import type {
   ExecutionWarning,
   HeaderEntry,
@@ -25,6 +25,7 @@ import { DEFAULT_WORKSPACE_HTTP_SETTINGS } from '../workspace/defaults'
 import { CoreError } from '../shared/context'
 import { describeError } from '../shared/describe-error'
 import { decodeBody } from './decode-body'
+import { decodeResponseText } from './decode-text'
 import { fillReasonPhrase } from '../activity-log/reason-phrase'
 import { isProbablyUtf8 } from '../activity-log/binary'
 
@@ -750,7 +751,9 @@ export async function sendRequestWithRaw(
   const tls = typeof options.tls === 'function' ? await options.tls(httpRequest.url) : options.tls
 
   // Passive security findings: what each origin's dispatcher observed (its last
-  // connection) and whether it went through a proxy, plus every hop as sent.
+  // connection, keeping the stored TLS facts when that connection resumed the
+  // session; see observeConnection) and whether it went through a proxy, plus
+  // every hop as sent.
   // Each origin of a send has its own dispatcher, so a connection is attributed
   // to the origin whose dispatcher opened it.
   const observing = options.observeExchange === true
@@ -758,7 +761,9 @@ export async function sendRequestWithRaw(
   const viaByOrigin = new Map<string, 'direct' | 'proxy'>()
   const hops: Array<HopRecord & { responded: boolean }> = []
   const observeFor = (origin: string): ((socket: unknown) => void) | undefined =>
-    observing ? (socket) => connections.set(origin, connectionFactsOf(socket)) : undefined
+    observing
+      ? (socket) => connections.set(origin, observeConnection(connections.get(origin), socket))
+      : undefined
   viaByOrigin.set(target.origin, usesProxy(proxy) ? 'proxy' : 'direct')
 
   const base = buildBaseDispatcher(
@@ -886,12 +891,19 @@ export async function sendRequestWithRaw(
       Array.isArray(encodingHeader) ? encodingHeader.join(', ') : encodingHeader
     )
     if (decoded.warning) onWarning?.(decoded.warning)
-    const responseBody = decoded.body.toString('utf-8')
-    // The byte count of the body as read, not of its lossy UTF-8 text.
+    // A leading BOM, else the declared `charset`, else UTF-8; the BOM is dropped.
+    const contentTypeHeader = response.headers['content-type']
+    const { text: responseBody, charset } = decodeResponseText(
+      decoded.body,
+      Array.isArray(contentTypeHeader) ? contentTypeHeader[0] : contentTypeHeader
+    )
+    // The byte count of the body as read, not of its decoded text.
     const sizeBytes = decoded.body.length
     // The UTF-8 probe has to see the bytes: once decoded to a string, every
-    // invalid byte is U+FFFD, which re-encodes as valid UTF-8.
-    const binaryHint = !isProbablyUtf8(decoded.body)
+    // invalid byte is U+FFFD, which re-encodes as valid UTF-8. It only means
+    // something for a body read as UTF-8: one decoded with another charset
+    // (declared, or from its BOM, as UTF-16 full of NUL bytes) is text in it.
+    const binaryHint = charset === 'utf-8' && !isProbablyUtf8(decoded.body)
 
     // Normalise headers: undici returns them as string | string[] per field.
     // Capture raw Set-Cookie as a separate array before joining, since comma

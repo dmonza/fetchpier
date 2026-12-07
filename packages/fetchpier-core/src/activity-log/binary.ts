@@ -141,7 +141,9 @@ export function detectBinaryBody(args: {
 
   // A body declared as text (`text/*`, or any type with a `charset`) is text in
   // that charset even when its bytes are not UTF-8 (a Latin-1 page): the hint
-  // does not turn it into a placeholder. Decoding by charset is a separate matter.
+  // does not turn it into a placeholder. The client decodes it with that charset
+  // (`requests/decode-text.ts`) and gives it no hint; this rule still covers a
+  // `text/*` body with no charset, and a response built elsewhere.
   const declaredText = ct.startsWith('text/') || /;\s*charset\s*=/i.test(rawCt ?? '')
   if (args.binaryHint && !declaredText) return { isBinary: true, reason: 'utf8-probe' }
   if (args.body != null) {

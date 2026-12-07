@@ -27,6 +27,8 @@ interface Server {
   origin: string
   /** TLS handshakes the server completed. */
   handshakes: number
+  /** Of those, the ones that resumed an earlier TLS session. */
+  resumed: number
   /** HTTP version of every request it answered. */
   versions: string[]
   routes: Map<string, Route>
@@ -40,9 +42,17 @@ const settings = (over: Partial<WorkspaceHttpSettings> = {}): WorkspaceHttpSetti
 })
 
 function track(server: net.Server, routes: Map<string, Route>, versions: string[]): Server {
-  const s: Server = { origin: '', handshakes: 0, versions, routes, close: async () => {} }
-  server.on('secureConnection', () => {
+  const s: Server = {
+    origin: '',
+    handshakes: 0,
+    resumed: 0,
+    versions,
+    routes,
+    close: async () => {}
+  }
+  server.on('secureConnection', (socket: { isSessionReused?: () => boolean }) => {
     s.handshakes += 1
+    if (socket.isSessionReused?.() === true) s.resumed += 1
   })
   return s
 }
@@ -184,6 +194,7 @@ afterAll(async () => {
 afterEach(() => {
   for (const s of [a, b, h2]) {
     s.handshakes = 0
+    s.resumed = 0
     s.versions.length = 0
     s.routes.clear()
   }
@@ -231,7 +242,14 @@ describe('FIND-001 — one connection per send, observed rather than repeated', 
     const plain = http.createServer((_q, r) => r.end('ok'))
     const p = await listen(
       plain,
-      { origin: '', handshakes: 0, versions: [], routes: new Map(), close: async () => {} },
+      {
+        origin: '',
+        handshakes: 0,
+        resumed: 0,
+        versions: [],
+        routes: new Map(),
+        close: async () => {}
+      },
       'http'
     )
     try {
@@ -246,6 +264,36 @@ describe('FIND-001 — one connection per send, observed rather than repeated', 
       await p.close()
     }
   })
+})
+
+describe('FIND-017 — a same-origin redirect over a resumed TLS session', () => {
+  it.each([
+    ['trusted', () => a, { authorized: true }],
+    ['untrusted', () => b, { authorized: false, authorizationError: 'DEPTH_ZERO_SELF_SIGNED_CERT' }]
+  ] as const)(
+    'keeps the %s origin’s TLS facts when the redirect hop resumes the session',
+    async (_label, server, verdict) => {
+      const s = server()
+      s.routes.set('/login', (_q, res) => {
+        res.writeHead(302, { location: '/home', connection: 'close' })
+        res.end()
+      })
+      const { exchange } = await sendRequestWithRaw(
+        { method: 'GET', url: `${s.origin}/login`, headers: {} },
+        { settings: settings({ httpVersion: 'http1' }), tls: trust(), observeExchange: true }
+      )
+      // Two connections, the second resuming the first one's session: the case
+      // under test, not one kept-alive connection.
+      expect(s.handshakes).toBe(2)
+      expect(s.resumed).toBe(1)
+      expect(exchange?.finalUrl).toBe(`${s.origin}/home`)
+      expect(exchange?.finalConnection?.remoteAddress).toBeDefined()
+      expect(exchange?.finalConnection?.tls).toMatchObject({
+        protocol: expect.stringMatching(/^TLSv1\.[23]$/),
+        ...verdict
+      })
+    }
+  )
 })
 
 describe('FIND-002 — through a proxy, the facts are the target’s', () => {
@@ -418,7 +466,14 @@ describe('FIND-016 — a real redirect to plain HTTP reaches the downgrade rule'
     const plain = http.createServer((_q, r) => r.end('landed'))
     const p = await listen(
       plain,
-      { origin: '', handshakes: 0, versions: [], routes: new Map(), close: async () => {} },
+      {
+        origin: '',
+        handshakes: 0,
+        resumed: 0,
+        versions: [],
+        routes: new Map(),
+        close: async () => {}
+      },
       'http'
     )
     try {

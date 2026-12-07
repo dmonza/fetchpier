@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { X509Certificate, generateKeyPairSync } from 'node:crypto'
 import { generateCACertificate } from 'mockttp'
-import { connectionFactsOf, keyInfoOf } from './connection-facts'
+import { connectionFactsOf, keyInfoOf, observeConnection } from './connection-facts'
 
 let leafDer: Buffer
 let leafValidTo: Date
@@ -111,5 +111,70 @@ describe('connectionFactsOf', () => {
 
   it('reports nothing for a socket with no address yet', () => {
     expect(connectionFactsOf({})).toEqual({})
+  })
+})
+
+describe('observeConnection — what an origin keeps after another connection of the same send', () => {
+  const resumedTls = (over: Record<string, unknown> = {}): Record<string, unknown> =>
+    tlsSocket({
+      remoteAddress: '::1',
+      isSessionReused: () => true,
+      getPeerCertificate: () => ({}),
+      ...over
+    })
+
+  it('keeps the stored TLS facts and takes the new address when the session was resumed', () => {
+    const stored = connectionFactsOf(
+      tlsSocket({ authorized: false, authorizationError: 'CERT_HAS_EXPIRED' })
+    )
+    const next = observeConnection(stored, resumedTls())
+    expect(next.remoteAddress).toBe('::1')
+    expect(next.tls).toEqual(stored.tls)
+  })
+
+  it('does not inherit for a connection that did not resume, even when its facts are unreadable', () => {
+    const stored = connectionFactsOf(tlsSocket())
+    const next = observeConnection(stored, resumedTls({ isSessionReused: () => false }))
+    expect(next).toEqual({ remoteAddress: '::1' })
+  })
+
+  it('does not inherit for a socket that cannot say whether it resumed', () => {
+    const stored = connectionFactsOf(tlsSocket())
+    expect(observeConnection(stored, resumedTls({ isSessionReused: undefined }))).toEqual({
+      remoteAddress: '::1'
+    })
+    expect(
+      observeConnection(
+        stored,
+        resumedTls({
+          isSessionReused: () => {
+            throw new Error('socket gone')
+          }
+        })
+      )
+    ).toEqual({ remoteAddress: '::1' })
+  })
+
+  it.each([
+    ['nothing stored for the origin', undefined],
+    ['stored facts without TLS', { remoteAddress: '127.0.0.1' }]
+  ])('reports no TLS facts for a resumed connection with %s', (_label, stored) => {
+    expect(observeConnection(stored, resumedTls())).toEqual({ remoteAddress: '::1' })
+  })
+
+  it('uses a resumed connection’s own TLS facts when they are readable', () => {
+    const stored = connectionFactsOf(tlsSocket({ authorized: false, authorizationError: 'X' }))
+    const next = observeConnection(
+      stored,
+      resumedTls({ getPeerCertificate: () => ({ raw: leafDer }) })
+    )
+    expect(next.tls?.authorized).toBe(true)
+    expect(next.tls?.authorizationError).toBeUndefined()
+  })
+
+  it('lets a full handshake replace the stored facts (last connection wins)', () => {
+    const stored = connectionFactsOf(tlsSocket({ authorized: false, authorizationError: 'X' }))
+    const next = observeConnection(stored, tlsSocket({ remoteAddress: '::1' }))
+    expect(next).toEqual(connectionFactsOf(tlsSocket({ remoteAddress: '::1' })))
   })
 })
