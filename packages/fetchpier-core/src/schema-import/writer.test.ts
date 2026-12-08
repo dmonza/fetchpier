@@ -508,3 +508,79 @@ describe('writeSchemaToDisk — environment handling', () => {
     expect(result.warnings.some((w) => w.message.includes('ghost'))).toBe(true)
   })
 })
+
+describe('writeSchemaToDisk — the variables warning reports what was written (ISS-0101)', () => {
+  let workspace: string
+  beforeEach(async () => {
+    workspace = await fs.mkdtemp(join(tmpdir(), 'orc-schema-writer-vars-'))
+  })
+  afterEach(async () => {
+    await fs.rm(workspace, { recursive: true, force: true })
+  })
+
+  const VARS = { baseUrl: 'https://api.example.com', token: 't' }
+
+  async function write(
+    postman: Parameters<typeof writeSchemaToDisk>[1]['postman'],
+    envVariables: Record<string, string> | undefined = VARS
+  ): Promise<WriteResult> {
+    return writeSchemaToDisk(
+      { ...fakeSchema(), envVariables },
+      {
+        targetFolder: workspace,
+        collectionName: 'Pets',
+        conflictStrategy: 'merge',
+        postman,
+        workspacePath: workspace
+      }
+    )
+  }
+
+  function kinds(result: WriteResult): string[] {
+    return result.warnings
+      .filter((w) => w.kind === 'variable-collected' || w.kind === 'variable-not-written')
+      .map((w) => w.kind)
+  }
+
+  it('a new environment reports the variables collected into it', async () => {
+    const result = await write({ environmentStrategy: 'new', environmentName: 'Team API' })
+    expect(kinds(result)).toEqual(['variable-collected'])
+    const w = result.warnings.find((x) => x.kind === 'variable-collected')
+    expect(w?.message).toContain('2')
+    expect(w?.message).toContain('team-api')
+  })
+
+  it('a merge reports the variables collected into the merged environment', async () => {
+    await fs.mkdir(join(workspace, 'environments', 'dev'), { recursive: true })
+    await fs.writeFile(
+      join(workspace, 'environments', 'dev', 'config.json'),
+      JSON.stringify({ id: 'dev', name: 'Dev', variables: { token: 'kept' } }),
+      'utf8'
+    )
+    const result = await write({ environmentStrategy: 'merge', mergeEnvironmentId: 'dev' })
+    expect(result.environmentMerged).toBe('dev')
+    expect(kinds(result)).toEqual(['variable-collected'])
+    expect(result.warnings.find((x) => x.kind === 'variable-collected')?.message).toContain('dev')
+  })
+
+  it.each([
+    ['no environment options', undefined],
+    ['the skip strategy', { environmentStrategy: 'none' as const }],
+    ['a merge with no target', { environmentStrategy: 'merge' as const }],
+    [
+      'a merge into a missing environment',
+      { environmentStrategy: 'merge' as const, mergeEnvironmentId: 'ghost' }
+    ]
+  ])('%s reports the variables as not written, never as collected', async (_label, postman) => {
+    const result = await write(postman)
+    expect(result.environmentCreated).toBeUndefined()
+    expect(result.environmentMerged).toBeUndefined()
+    expect(kinds(result)).toEqual(['variable-not-written'])
+    expect(result.warnings.find((x) => x.kind === 'variable-not-written')?.message).toContain('2')
+  })
+
+  it('a schema without variables reports neither', async () => {
+    expect(kinds(await write({ environmentStrategy: 'new', environmentName: 'X' }, {}))).toEqual([])
+    expect(kinds(await write(undefined, {}))).toEqual([])
+  })
+})

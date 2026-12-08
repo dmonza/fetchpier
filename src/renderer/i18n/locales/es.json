@@ -1246,6 +1246,7 @@
       "path-param-converted": "Parámetro de ruta convertido a variable",
       "response-example-ignored": "Ejemplo de respuesta ignorado",
       "variable-collected": "Variable movida al environment",
+      "variable-not-written": "Variables no guardadas en un environment",
       "body-binary-placeholder": "Marcador de cuerpo binario",
       "unknown-field": "Campo desconocido ignorado",
       "unresolved-ref": "Referencia no resuelta",
@@ -1254,6 +1255,7 @@
     "postman": {
       "envLabel": "Variables de Postman",
       "envHint": "Las variables de la colección y las carpetas se pueden guardar como un environment.",
+      "urlAutoHint": "Se aplica solo si la URL resulta ser una colección con variables. Sin nombre, el environment toma el nombre de la colección.",
       "strategy": {
         "new": "Crear environment nuevo",
         "merge": "Combinar con environment activo",

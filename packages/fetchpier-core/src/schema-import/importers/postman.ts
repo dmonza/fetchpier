@@ -898,13 +898,9 @@ export function importPostman(raw: string): {
       message: `Ignored ${ctx.responseExamplesIgnored} saved response example(s)`
     })
   }
+  // No variables warning here: only the writer knows whether they reached an
+  // environment (`variable-collected` or `variable-not-written`, writer.ts).
   const varCount = Object.keys(envVariables).length
-  if (varCount > 0) {
-    warnings.push({
-      kind: 'variable-collected',
-      message: `Collected ${varCount} collection variable(s)`
-    })
-  }
 
   return {
     schema: {

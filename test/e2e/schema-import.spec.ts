@@ -12,9 +12,9 @@ import { closeApp, launchApp, type ElectronAppContext } from './helpers/electron
 //   - The expected warning categories appear (or do not).
 //
 // We use `environmentStrategy: 'none'` for all three so a missing env name
-// can't block the Import button — the postman importer still emits the
-// `variable-collected` and `script-copied-asis` warnings regardless of the
-// write strategy, which is what we want to verify here.
+// can't block the Import button. `script-copied-asis` appears regardless of the
+// strategy; a collection with variables reports them as `variable-not-written`
+// (never `variable-collected`: with this strategy no environment is written).
 
 const POSTMAN_FIXTURES_DIR = resolve('test', 'workspaces', 'postman-import')
 
@@ -32,21 +32,25 @@ const SCENARIOS: readonly Scenario[] = [
     expectedWarningLabels: [],
     forbiddenWarningLabels: [
       'Variable collected into environment',
+      'Variables not written to an environment',
       'Postman script copied verbatim'
     ]
   },
   {
     fileName: 'collection-with-env-vars.json',
     expectedTitle: 'Fetchpier Test — Collection With Env Vars',
-    expectedWarningLabels: ['Variable collected into environment'],
-    forbiddenWarningLabels: ['Postman script copied verbatim']
+    expectedWarningLabels: ['Variables not written to an environment'],
+    forbiddenWarningLabels: [
+      'Variable collected into environment',
+      'Postman script copied verbatim'
+    ]
   },
   {
     fileName: 'collection-with-scripts.json',
     expectedTitle: 'Fetchpier Test — Collection With Scripts',
     expectedWarningLabels: ['Postman script copied verbatim'],
     forbiddenWarningLabels: []
-    // `variable-collected` may or may not appear depending on collection
+    // A variables warning may or may not appear depending on collection
     // structure; the with-scripts fixture has no collection-level variables,
     // so it should NOT appear — but we don't pin that strictly to avoid a
     // false-negative if a later fixture change adds incidental vars.

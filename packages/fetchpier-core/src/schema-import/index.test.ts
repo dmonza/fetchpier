@@ -590,3 +590,71 @@ describe('SCHEMA-008 — A relative server URL resolves against the document URL
     expect(other[0].message).toContain('{{baseUrl}}/api/v3')
   })
 })
+
+describe('SCHEMA-009 — A URL import with auto-detect honors the environment options', () => {
+  const COLLECTION = JSON.stringify({
+    info: {
+      name: 'Remote collection',
+      schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json'
+    },
+    variable: [
+      { key: 'baseUrl', value: 'https://api.example.com' },
+      { key: 'token', value: 't' }
+    ],
+    item: [{ name: 'ping', request: { method: 'GET', url: '{{baseUrl}}/ping' } }]
+  })
+
+  let server: http.Server
+  let url: string
+
+  beforeEach(async () => {
+    server = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'application/json')
+      res.end(COLLECTION)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/collection.json`
+  })
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  function importUrl(postman?: { environmentStrategy: 'new'; environmentName?: string }) {
+    return importSchema(
+      {
+        source: { kind: 'url', value: url },
+        format: 'auto',
+        targetFolder: path.join(workspace, 'requests'),
+        conflictStrategy: 'abort',
+        ...(postman ? { postman } : {})
+      },
+      workspace
+    )
+  }
+
+  it('creates the environment the dialog asked for and reports the variables in it', async () => {
+    const result = await importUrl({ environmentStrategy: 'new', environmentName: 'Remote env' })
+    expect(result.detectedFormat).toBe('postman')
+    expect(result.environmentCreated).toBe('remote-env')
+    const env = JSON.parse(
+      await fs.readFile(path.join(workspace, 'environments', 'remote-env', 'config.json'), 'utf8')
+    )
+    expect(env.variables).toEqual({ baseUrl: 'https://api.example.com', token: 't' })
+    expect(result.warnings.map((w) => w.kind)).toContain('variable-collected')
+    expect(result.warnings.map((w) => w.kind)).not.toContain('variable-not-written')
+  })
+
+  it('an empty environment name falls back to the collection name', async () => {
+    const result = await importUrl({ environmentStrategy: 'new' })
+    expect(result.environmentCreated).toBe('remote-collection')
+  })
+
+  it('without options it writes no environment and says the variables were not written', async () => {
+    const result = await importUrl()
+    expect(result.environmentCreated).toBeUndefined()
+    const kinds = result.warnings.map((w) => w.kind)
+    expect(kinds).toContain('variable-not-written')
+    expect(kinds).not.toContain('variable-collected')
+  })
+})

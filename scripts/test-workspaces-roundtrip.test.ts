@@ -131,14 +131,15 @@ describe('default workspace — scripted requests survive serializer round-trip'
 })
 
 describe('postman fixtures — warnings reflect their intent', () => {
-  it('collection-with-env-vars emits a variable-collected warning', () => {
-    const { warnings } = importPostman(
+  it('collection-with-env-vars carries collection variables for the writer to report', () => {
+    const { schema } = importPostman(
       readFileSync(
         join(WORKSPACES_ROOT, 'postman-import', 'collection-with-env-vars.json'),
         'utf-8'
       )
     )
-    expect(warnings.some((w) => w.kind === 'variable-collected')).toBe(true)
+    // The variables warning is the writer's (collected or not written, ISS-0101).
+    expect(Object.keys(schema.envVariables ?? {}).length).toBeGreaterThan(0)
   })
 
   it('collection-with-scripts emits a script-copied-asis warning', () => {

@@ -52,6 +52,13 @@ export interface WriteResult {
   environmentMerged?: string
 }
 
+/** Why the collection's variables reached no environment, for the warning text. */
+function notWrittenReason(postman: PostmanImportOptions | undefined): string {
+  if (!postman) return 'no environment strategy was given'
+  if (postman.environmentStrategy === 'none') return 'environment import was skipped'
+  return 'the environment merge did not complete'
+}
+
 export async function writeSchemaToDisk(
   schema: IntermediateSchema,
   opts: WriteOptions
@@ -176,6 +183,24 @@ export async function writeSchemaToDisk(
       warnings.push({
         kind: 'other',
         message: 'Environment merge requested but no active environment id was provided'
+      })
+    }
+  }
+
+  // The variables warning is decided here, the only place that knows whether
+  // they reached an environment: never claim a write that did not happen.
+  const varCount = envVars ? Object.keys(envVars).length : 0
+  if (varCount > 0) {
+    const written = environmentCreated ?? environmentMerged
+    if (written) {
+      warnings.push({
+        kind: 'variable-collected',
+        message: `Collected ${varCount} collection variable(s) into environment "${written}"`
+      })
+    } else {
+      warnings.push({
+        kind: 'variable-not-written',
+        message: `${varCount} collection variable(s) were not written to any environment (${notWrittenReason(postman)})`
       })
     }
   }

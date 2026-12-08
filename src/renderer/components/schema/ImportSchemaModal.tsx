@@ -123,6 +123,13 @@ export function ImportSchemaModal(): React.JSX.Element | null {
 
   const effectiveFormat: SchemaFormat | null =
     state.format === 'auto' ? state.detectedFormat : state.format
+  // A URL is only fetched (and its format detected) by the import itself, so with
+  // Format = Auto-detect the environment strategy is offered up front; the core
+  // applies it only when the URL turns out to be a third-party collection.
+  const urlAutoDetect = state.format === 'auto' && state.sourceKind === 'url'
+  const offersEnvOptions = effectiveFormat === 'postman' || urlAutoDetect
+  // Required only for a known collection: for URL + Auto an empty name falls back to
+  // the collection's name, and an OpenAPI URL must not be blocked by it.
   const needsEnvName = effectiveFormat === 'postman' && state.environmentStrategy === 'new'
 
   const canImport = useMemo(() => {
@@ -180,20 +187,22 @@ export function ImportSchemaModal(): React.JSX.Element | null {
         targetFolder: state.targetFolder,
         collectionName: state.collectionName.trim() || undefined,
         conflictStrategy: state.conflictStrategy,
-        postman:
-          effectiveFormat === 'postman'
-            ? {
-                environmentStrategy: state.environmentStrategy,
-                environmentName:
-                  state.environmentStrategy === 'new'
-                    ? state.environmentName.trim() || undefined
-                    : undefined,
-                mergeEnvironmentId:
-                  state.environmentStrategy === 'merge' && state.activeEnvId
-                    ? state.activeEnvId
-                    : undefined
-              }
-            : undefined
+        // Sent whenever the dialog offers them (a known collection, or a URL with
+        // Format = Auto); the core applies them only when the format it resolves is
+        // the third-party collection.
+        postman: offersEnvOptions
+          ? {
+              environmentStrategy: state.environmentStrategy,
+              environmentName:
+                state.environmentStrategy === 'new'
+                  ? state.environmentName.trim() || undefined
+                  : undefined,
+              mergeEnvironmentId:
+                state.environmentStrategy === 'merge' && state.activeEnvId
+                  ? state.activeEnvId
+                  : undefined
+            }
+          : undefined
       }
 
       const result = await window.api.schema.import(req)
@@ -432,7 +441,7 @@ export function ImportSchemaModal(): React.JSX.Element | null {
                 </p>
               </div>
 
-              {effectiveFormat === 'postman' && (
+              {offersEnvOptions && (
                 <div className="flex flex-col gap-1 rounded-md border border-border bg-surface-2 p-3">
                   <label className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                     {t('schemaImport.postman.envLabel')}
@@ -440,6 +449,11 @@ export function ImportSchemaModal(): React.JSX.Element | null {
                   <p className="text-[11px] text-muted-foreground">
                     {t('schemaImport.postman.envHint')}
                   </p>
+                  {effectiveFormat !== 'postman' && (
+                    <p className="text-[11px] text-muted-foreground">
+                      {t('schemaImport.postman.urlAutoHint')}
+                    </p>
+                  )}
                   <div className="mt-1 flex gap-2">
                     {(['new', 'merge', 'none'] as const).map((s) => {
                       const disabled = s === 'merge' && !state.activeEnvId
@@ -473,10 +487,12 @@ export function ImportSchemaModal(): React.JSX.Element | null {
                         placeholder={t('schemaImport.postman.envNamePlaceholder')}
                         onChange={(e) => state.setEnvironmentName(e.target.value)}
                         className={cn(
-                          state.environmentName.trim().length === 0 && 'border-destructive/60'
+                          needsEnvName &&
+                            state.environmentName.trim().length === 0 &&
+                            'border-destructive/60'
                         )}
                       />
-                      {state.environmentName.trim().length === 0 && (
+                      {needsEnvName && state.environmentName.trim().length === 0 && (
                         <span className="text-[11px] text-destructive">
                           {t('schemaImport.postman.envNameRequired')}
                         </span>

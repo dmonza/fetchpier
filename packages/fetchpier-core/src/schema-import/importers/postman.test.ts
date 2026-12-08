@@ -84,12 +84,13 @@ describe('importPostman — basic collection', () => {
     expect(warnings.some((w) => w.kind === 'script-copied-asis')).toBe(true)
   })
 
-  it('collects collection variables into envVariables', () => {
+  it('collects collection variables into envVariables, leaving the write report to the writer', () => {
     expect(schema.envVariables).toEqual({
       base_url: 'https://postman-rest-api-learner.glitch.me/',
       id: '1'
     })
-    expect(warnings.some((w) => w.kind === 'variable-collected')).toBe(true)
+    // Whether they reached an environment is only known once written (ISS-0101).
+    expect(warnings.some((w) => w.kind === 'variable-collected')).toBe(false)
   })
 
   it('sets schema title from info.name and format=postman', () => {

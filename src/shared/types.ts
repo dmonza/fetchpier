@@ -1969,6 +1969,8 @@ export const SCHEMA_IMPORT_WARNING_KINDS = [
   'path-param-converted',
   'response-example-ignored',
   'variable-collected',
+  /** The collection carried variables but no environment was created or merged. */
+  'variable-not-written',
   'body-binary-placeholder',
   'unknown-field',
   /** An OpenAPI `$ref` the import needed could not be resolved (missing, external, loop, too deep). */

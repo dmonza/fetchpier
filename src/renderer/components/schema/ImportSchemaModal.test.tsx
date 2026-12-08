@@ -149,7 +149,7 @@ describe('ImportSchemaModal — each tab keeps its own content (IMP-27)', () => 
     expect(importButton().disabled).toBe(true)
   })
 
-  it('URL tab drops a format detected from pasted text and sends no Postman options', async () => {
+  it('URL tab drops a format detected from pasted text', async () => {
     await renderModal()
     await store((s) => s.setSourceKind('text'))
     await store((s) => s.setTextValue(POSTMAN))
@@ -159,7 +159,7 @@ describe('ImportSchemaModal — each tab keeps its own content (IMP-27)', () => 
     await clickImport()
     const req = importSchema.mock.calls[0][0] as SchemaImportRequest
     expect(req.source).toEqual({ kind: 'url', value: 'https://example.com/openapi.yaml' })
-    expect(req.postman).toBeUndefined()
+    expect(req.format).toBe('auto')
   })
 
   it('Paste text tab imports the pasted text, not the picked file', async () => {
@@ -270,5 +270,62 @@ describe('ImportSchemaModal — import failures are translated (IMP-28)', () => 
       'schemaImport.errors.targetExists {"name":"pets"}'
     )
     expect(document.body.textContent).not.toContain('Error invoking remote method')
+  })
+})
+
+describe('ImportSchemaModal — URL with auto-detect offers the environment strategy (ISS-0101)', () => {
+  const URL_VALUE = 'https://example.com/collection.json'
+  const text = (): string => document.body.textContent ?? ''
+
+  async function urlTab(): Promise<void> {
+    await renderModal()
+    await store((s) => s.setSourceKind('url'))
+    await store((s) => s.setUrlValue(URL_VALUE))
+  }
+
+  it('shows the environment section with the URL hint, and an empty name does not block Import', async () => {
+    await urlTab()
+    expect(text()).toContain('schemaImport.postman.envLabel')
+    expect(text()).toContain('schemaImport.postman.urlAutoHint')
+    expect(text()).not.toContain('schemaImport.postman.envNameRequired')
+    expect(importButton().disabled).toBe(false)
+  })
+
+  it('sends the chosen strategy and name with the URL request', async () => {
+    await urlTab()
+    await store((s) => s.setEnvironmentName(' Remote env '))
+    await clickImport()
+    const req = importSchema.mock.calls[0][0] as SchemaImportRequest
+    expect(req.format).toBe('auto')
+    expect(req.postman).toEqual({
+      environmentStrategy: 'new',
+      environmentName: 'Remote env',
+      mergeEnvironmentId: undefined
+    })
+  })
+
+  it('sends the skip strategy when the user chose it', async () => {
+    await urlTab()
+    await store((s) => s.setEnvironmentStrategy('none'))
+    await clickImport()
+    const req = importSchema.mock.calls[0][0] as SchemaImportRequest
+    expect(req.postman?.environmentStrategy).toBe('none')
+  })
+
+  it('an explicit non-collection format on the URL tab shows no section and sends no options', async () => {
+    await urlTab()
+    await store((s) => s.setFormat('openapi'))
+    expect(text()).not.toContain('schemaImport.postman.envLabel')
+    await clickImport()
+    const req = importSchema.mock.calls[0][0] as SchemaImportRequest
+    expect(req.postman).toBeUndefined()
+  })
+
+  it('a file detected as a collection still requires the environment name, without the URL hint', async () => {
+    await renderModal()
+    await store((s) => s.setFileContent('c.json', POSTMAN))
+    expect(text()).toContain('schemaImport.postman.envLabel')
+    expect(text()).not.toContain('schemaImport.postman.urlAutoHint')
+    expect(importButton().disabled).toBe(true)
   })
 })

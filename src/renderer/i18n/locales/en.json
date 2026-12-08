@@ -1246,6 +1246,7 @@
       "path-param-converted": "Path parameter converted to variable",
       "response-example-ignored": "Response example ignored",
       "variable-collected": "Variable collected into environment",
+      "variable-not-written": "Variables not written to an environment",
       "body-binary-placeholder": "Binary body placeholder",
       "unknown-field": "Unknown field ignored",
       "unresolved-ref": "Unresolved reference",
@@ -1254,6 +1255,7 @@
     "postman": {
       "envLabel": "Postman variables",
       "envHint": "Collection and folder variables can be stored as an environment file.",
+      "urlAutoHint": "Applies only if the URL turns out to be a collection with variables. With no name, the environment takes the collection name.",
       "strategy": {
         "new": "Create new env",
         "merge": "Merge into active env",
