@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { charsetFromContentType, decodeResponseText } from './decode-text'
 
 describe('charsetFromContentType', () => {
@@ -74,6 +74,46 @@ describe('decodeResponseText', () => {
     expect(decodeResponseText(Buffer.from('José 日本'), ct)).toEqual({
       text: 'José 日本',
       charset: 'utf-8'
+    })
+  })
+
+  // Runtimes differ on which of these labels they accept (Node 22 rejects
+  // x-user-defined, Node 24 accepts it; neither accepts the replacement
+  // labels). A decoder that accepts them all makes the fallback-by-name hold
+  // whatever runtime the gate runs on.
+  describe('on a runtime that accepts every label', () => {
+    const Real = globalThis.TextDecoder
+    class AcceptingDecoder extends Real {
+      readonly #forced: string | undefined
+      constructor(label = 'utf-8', options?: ConstructorParameters<typeof Real>[1]) {
+        const forced = label === 'x-user-defined' || label === 'iso-2022-kr' ? label : undefined
+        super(forced ? 'utf-8' : label, options)
+        this.#forced = forced === 'iso-2022-kr' ? 'replacement' : forced
+      }
+      override get encoding(): string {
+        return this.#forced ?? super.encoding
+      }
+      override decode(...args: Parameters<InstanceType<typeof Real>['decode']>): string {
+        return this.#forced ? `decoded as ${this.#forced}` : super.decode(...args)
+      }
+    }
+    beforeEach(() => vi.stubGlobal('TextDecoder', AcceptingDecoder))
+    afterEach(() => vi.unstubAllGlobals())
+
+    it.each([
+      ['x-user-defined', 'text/plain; charset=x-user-defined'],
+      ['a label of the replacement encoding', 'text/plain; charset=iso-2022-kr']
+    ])('still falls back to UTF-8 for %s', (_l, ct) => {
+      expect(decodeResponseText(Buffer.from('José 日本'), ct)).toEqual({
+        text: 'José 日本',
+        charset: 'utf-8'
+      })
+    })
+
+    it('uses any other accepted label as declared', () => {
+      expect(
+        decodeResponseText(Buffer.from('Mañana', 'latin1'), 'text/plain; charset=iso-8859-1')
+      ).toEqual({ text: 'Mañana', charset: 'windows-1252' })
     })
   })
 

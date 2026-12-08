@@ -4,7 +4,8 @@
 // Order, as the WHATWG Encoding Standard's "decode" algorithm: a leading
 // byte-order mark (UTF-8, UTF-16LE, UTF-16BE) decides the encoding and is
 // dropped; otherwise the `charset` parameter of `Content-Type` (RFC 9110
-// §8.3.2); otherwise, or when the label is unknown, UTF-8. Invalid sequences
+// §8.3.2); otherwise, or when the label is unknown or names the
+// `replacement` or `x-user-defined` encoding, UTF-8. Invalid sequences
 // become U+FFFD, never an error.
 
 /** The `charset` parameter of a `Content-Type` value, lowercased, unquoted. */
@@ -35,9 +36,16 @@ function decoderFor(label: string | undefined): TextDecoder {
   if (label) {
     try {
       const decoder = new TextDecoder(label)
-      // The `replacement` encoding (iso-2022-kr and friends) would turn the
-      // whole body into one U+FFFD: worse than reading it as UTF-8.
-      if (decoder.encoding !== 'replacement') return decoder
+      // Two encodings are sent to UTF-8 by name, so the result does not depend
+      // on what the runtime knows: `replacement` (iso-2022-kr and friends)
+      // would turn the whole body into one U+FFFD, and `x-user-defined` maps
+      // every byte above 0x7F to a private-use character with no glyph. Both
+      // are worse than reading the body as UTF-8, and runtimes differ on
+      // whether they accept these labels at all (Node 22 rejects
+      // x-user-defined, Node 24 accepts it).
+      if (decoder.encoding !== 'replacement' && decoder.encoding !== 'x-user-defined') {
+        return decoder
+      }
     } catch {
       // RangeError: a label this runtime does not know.
     }
