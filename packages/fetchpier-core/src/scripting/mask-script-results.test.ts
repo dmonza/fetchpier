@@ -23,6 +23,16 @@ describe('createValueMask', () => {
   it('is the identity with no values', () => {
     expect(createValueMask({})('anything')).toBe('anything')
   })
+
+  it('masks several values held by one name, longest first', () => {
+    const m = createValueMask([
+      ['token', 'old-1'],
+      ['token', 'new-value-2'],
+      ['apiKey', 'AK-9'],
+      ['token', '']
+    ])
+    expect(m('old-1 new-value-2 AK-9')).toBe('{secret:token} {secret:token} {secret:apiKey}')
+  })
 })
 
 describe('maskScriptResults', () => {

@@ -217,6 +217,12 @@ export interface FpSandboxInput {
   variables: Record<string, unknown>
   /** Sandbox CPU timeout in ms — defaults to 5000. */
   timeoutMs?: number
+  /**
+   * Names whose every written value is reported in `writtenValues` (the send's
+   * secret names, so a value set and later overwritten or removed can still be
+   * masked). Untracked names are not recorded.
+   */
+  trackWrittenValuesOf?: ReadonlySet<string>
 }
 
 export interface FpSandboxOutcome {
@@ -227,6 +233,12 @@ export interface FpSandboxOutcome {
   request: HttpRequest
   /** Final environment after mutations. */
   environment: Record<string, string>
+  /**
+   * Every distinct value `fp.environment.set` wrote to a name in
+   * `trackWrittenValuesOf`, in first-write order — including values the script
+   * overwrote or removed afterwards, which `environmentChanges` no longer shows.
+   */
+  writtenValues: Map<string, string[]>
 }
 
 // ── Case-insensitive header store ───────────────────────────────────────────
@@ -954,6 +966,9 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
   // ── Environment proxy ──────────────────────────────────────────────────
   const envStore: Record<string, string> = { ...environment }
   const envChanges: EnvironmentChanges = { set: {}, removed: [] }
+  // A host `Map`, so a name like `constructor` or `__proto__` is just a key.
+  const writtenValues = new Map<string, Set<string>>()
+  const trackedNames = input.trackWrittenValuesOf
   // Own names only: the store inherits `Object.prototype`, so a bare lookup
   // would answer `get('constructor')` with the host `Object` constructor.
   const envProxy = {
@@ -980,6 +995,11 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
       }
       envStore[name] = str
       envChanges.set[name] = str
+      if (trackedNames?.has(name)) {
+        const seen = writtenValues.get(name)
+        if (seen) seen.add(str)
+        else writtenValues.set(name, new Set([str]))
+      }
       const idx = envChanges.removed.indexOf(name)
       if (idx >= 0) envChanges.removed.splice(idx, 1)
     },
@@ -1185,6 +1205,7 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
     result,
     variables: varsStore,
     request: finalRequest,
-    environment: envStore
+    environment: envStore,
+    writtenValues: new Map([...writtenValues].map(([name, values]) => [name, [...values]]))
   }
 }

@@ -6,6 +6,8 @@ export interface ScriptContext {
   response?: HttpResponse
   environment: Record<string, string>
   variables: Record<string, unknown>
+  /** Names whose every written value is reported in `writtenValues` (see `FpSandboxInput`). */
+  trackWrittenValuesOf?: ReadonlySet<string>
 }
 
 export interface ScriptRunOutcome {
@@ -13,6 +15,8 @@ export interface ScriptRunOutcome {
   request: HttpRequest
   environment: Record<string, string>
   variables: Record<string, unknown>
+  /** Every distinct value written to a tracked name (see `FpSandboxOutcome`). */
+  writtenValues: Map<string, string[]>
 }
 
 export function executePreRequest(
@@ -26,13 +30,15 @@ export function executePreRequest(
     request: context.request,
     environment: context.environment,
     variables: context.variables,
-    timeoutMs
+    timeoutMs,
+    trackWrittenValuesOf: context.trackWrittenValuesOf
   })
   return {
     result: outcome.result,
     request: outcome.request,
     environment: outcome.environment,
-    variables: outcome.variables
+    variables: outcome.variables,
+    writtenValues: outcome.writtenValues
   }
 }
 
@@ -48,12 +54,14 @@ export function executePostResponse(
     response: context.response,
     environment: context.environment,
     variables: context.variables,
-    timeoutMs
+    timeoutMs,
+    trackWrittenValuesOf: context.trackWrittenValuesOf
   })
   return {
     result: outcome.result,
     request: outcome.request,
     environment: outcome.environment,
-    variables: outcome.variables
+    variables: outcome.variables,
+    writtenValues: outcome.writtenValues
   }
 }

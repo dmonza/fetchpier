@@ -339,23 +339,24 @@ export async function execute(
     ...(options.secretNames ?? []),
     ...(secrets ? Object.keys(secrets.scriptEnvironment) : [])
   ])
-  // The values are the ones the masker was built with: a secret a pre-request
-  // script removed keeps its old plaintext under the mask.
-  const secretValues = (changes: EnvironmentChanges | undefined): Record<string, string> => {
-    const values: Record<string, string> = { ...(secrets?.scriptEnvironment ?? {}) }
-    for (const [name, value] of Object.entries(changes?.set ?? {})) {
-      if (secretNameSet.has(name)) values[name] = value
+  // Every value a secret-named variable held during this send, append-only: the
+  // plaintexts the masker was built with, then each value either script wrote
+  // under a secret name — also one it overwrote or removed afterwards, in the
+  // same script or the next. A value printed while it was current stays masked
+  // whatever the variable holds when the send ends (ISS-0025).
+  const secretValueLog: Array<readonly [string, string]> = Object.entries(
+    secrets?.scriptEnvironment ?? {}
+  )
+  const recordSecretWrites = (written: Map<string, string[]>): void => {
+    for (const [name, values] of written) {
+      if (!secretNameSet.has(name)) continue
+      for (const value of values) secretValueLog.push([name, value])
     }
-    return values
   }
-  const secretValueMask = (changes: EnvironmentChanges | undefined): ((s: string) => string) =>
-    createValueMask(secretValues(changes))
-  const maskedScripts = (
-    bundle: ScriptResultsBundle,
-    changes: EnvironmentChanges | undefined
-  ): ScriptResultsBundle | undefined => {
+  const secretValueMask = (): ((s: string) => string) => createValueMask(secretValueLog)
+  const maskedScripts = (bundle: ScriptResultsBundle): ScriptResultsBundle | undefined => {
     if (!bundle.preRequest && !bundle.postResponse) return undefined
-    return maskScriptResults(bundle, secretValueMask(changes))
+    return maskScriptResults(bundle, secretValueMask())
   }
 
   const envIn: Record<string, string> = { ...(request.variables ?? {}) }
@@ -370,6 +371,9 @@ export async function execute(
 
   // Shared bag of temporary variables between pre and post scripts.
   let scriptVars: Record<string, unknown> = {}
+  // The environment the post-response script reads: as loaded, or as the
+  // pre-request script left it (its sets visible, its removals gone).
+  let postScriptEnv = scriptEnv
 
   let liveRequest: HttpRequest = { ...request }
   // The masker the rest of the send renders with: `secrets`, with whatever the
@@ -395,16 +399,18 @@ export async function execute(
         ...(formTemplate !== undefined ? { body: formTemplate } : {})
       },
       environment: scriptEnv,
-      variables: scriptVars
+      variables: scriptVars,
+      trackWrittenValuesOf: secretNameSet
     })
     scriptResults.preRequest = pre.result
     scriptVars = pre.variables
+    recordSecretWrites(pre.writtenValues)
 
     if (!pre.result.success) {
       envChanges = mergeEnvChanges(envChanges, pre.result.environmentChanges)
       // The top-level error is printed and reported too: build it from the
       // masked bundle, never from the raw sandbox message.
-      const failedScripts = maskedScripts(scriptResults, envChanges)
+      const failedScripts = maskedScripts(scriptResults)
       return {
         scriptResults: failedScripts,
         environmentChanges: envChanges,
@@ -448,6 +454,11 @@ export async function execute(
         : pre.environment
     }
     envChanges = mergeEnvChanges(envChanges, pre.result.environmentChanges)
+    // A copy taken now: nothing written to the sandbox's store later reaches the
+    // post-response script. It holds plaintext secrets, as `scriptEnv` does, and
+    // no name the pre-request script removed (a later secret source must not
+    // bring one back, see SYSTEM sandbox.md "Environment hand-off").
+    postScriptEnv = { ...pre.environment }
   } else if (secrets) {
     // No pre-request script: still seed markers for interpolation.
     liveRequest = { ...liveRequest, variables: { ...envIn, ...secrets.markerVariables } }
@@ -517,23 +528,22 @@ export async function execute(
   // verbatim (or wrote under a secret name and then used) carries no marker. It
   // runs before the URL and the credential are encoded, so an encoded copy is
   // caught too. `valueMaskedNames` joins the snapshot's `secretsMasked`.
-  const requestValues = secretValues(envChanges)
-  const requestValueMask = createValueMask(requestValues)
+  const requestValueMask = secretValueMask()
+  const requestValueNames = new Set(secretValueLog.map(([name]) => name))
   const valueMaskedNames = new Set<string>()
   const countOf = (text: string, part: string): number => text.split(part).length - 1
   const logText = (text: string): string => {
     const rendered = activeSecrets ? activeSecrets.logRender(text) : text
     const masked = requestValueMask(rendered)
     if (masked !== rendered) {
-      for (const name of Object.keys(requestValues)) {
+      for (const name of requestValueNames) {
         const mask = secretLogMask(name)
         if (countOf(masked, mask) > countOf(rendered, mask)) valueMaskedNames.add(name)
       }
     }
     return masked
   }
-  const maskLog =
-    activeSecrets !== undefined || Object.values(requestValues).some((v) => v.length > 0)
+  const maskLog = activeSecrets !== undefined || secretValueLog.some(([, v]) => v.length > 0)
   const logResolved = maskLog ? mapResolvedStrings(resolved, logText) : resolved
 
   // Warn-and-proceed: the references stay literal and the request still goes out.
@@ -574,7 +584,7 @@ export async function execute(
   ) {
     const file = liveRequest.binaryFile
     const refuse = (error: string): ExecutedRequestResult => ({
-      scriptResults: maskedScripts(scriptResults, envChanges),
+      scriptResults: maskedScripts(scriptResults),
       environmentChanges: envChanges,
       error,
       notSent: true
@@ -640,12 +650,12 @@ export async function execute(
   // Cookie snapshots name each hop's URL as it went on the wire, secrets and
   // all. The first hop is reported as the snapshot URL; a later hop (a redirect
   // target) gets the value mask.
-  const maskCookies = (
-    cookies: { sent: CookieSnapshot[]; received: CookieSnapshot[] },
-    changes: EnvironmentChanges | undefined
-  ): { sent: CookieSnapshot[]; received: CookieSnapshot[] } => {
+  const maskCookies = (cookies: {
+    sent: CookieSnapshot[]
+    received: CookieSnapshot[]
+  }): { sent: CookieSnapshot[]; received: CookieSnapshot[] } => {
     if (!maskLog) return cookies
-    const mask = secretValueMask(changes)
+    const mask = secretValueMask()
     const hopUrl = (url: string): string => (url === wireUrl ? logUrl : mask(url))
     const each = (list: CookieSnapshot[]): CookieSnapshot[] =>
       list.map((c) => ({ ...c, url: hopUrl(c.url) }))
@@ -675,7 +685,7 @@ export async function execute(
   ) {
     if (!workspacePath) {
       return {
-        scriptResults: maskedScripts(scriptResults, envChanges),
+        scriptResults: maskedScripts(scriptResults),
         environmentChanges: envChanges,
         error:
           'Multipart request requires a workspacePath in ExecuteOptions to read staged file parts.',
@@ -687,7 +697,7 @@ export async function execute(
       multipartEncoded = { contentType: encoded.contentType, body: encoded.body }
     } catch (err) {
       return {
-        scriptResults: maskedScripts(scriptResults, envChanges),
+        scriptResults: maskedScripts(scriptResults),
         environmentChanges: envChanges,
         error: describeError(err),
         notSent: true
@@ -839,10 +849,7 @@ export async function execute(
         // Reported as well as persisted: telling the user a cookie was refused
         // while hiding the ones that were accepted on the same chain would be a
         // half-truth, and this is exactly the send they are trying to explain.
-        failedCookies = maskCookies(
-          { sent: cookieSession.sent, received: cookieSession.offered },
-          envChanges
-        )
+        failedCookies = maskCookies({ sent: cookieSession.sent, received: cookieSession.offered })
       } catch (flushErr) {
         pushTransportWarning({
           code: 'COOKIE_JAR_UNAVAILABLE',
@@ -857,7 +864,7 @@ export async function execute(
       ...failedCookieWarnings,
       ...transportWarnings
     ]
-    const failedScripts = maskedScripts(scriptResults, envChanges)
+    const failedScripts = maskedScripts(scriptResults)
     return {
       // Never `err.message`: the failure raised when every address of a
       // multi-address host is refused leaves its own message empty, and an
@@ -913,21 +920,24 @@ export async function execute(
 
   // 4. Post-response script — sees the UNMASKED response so it can legitimately
   // extract values (e.g. capture an auth token). Secret masking is applied to
-  // the returned response afterwards.
+  // the returned response afterwards. It reads the environment the pre-request
+  // script left (ISS-0025).
   if (request.postResponseScript && request.postResponseScript.trim()) {
     const post = executePostResponse(request.postResponseScript, {
       request: { ...liveRequest, url: scriptUrl(liveRequest) },
       response,
-      environment: scriptEnv,
-      variables: scriptVars
+      environment: postScriptEnv,
+      variables: scriptVars,
+      trackWrittenValuesOf: secretNameSet
     })
     scriptResults.postResponse = post.result
+    recordSecretWrites(post.writtenValues)
     envChanges = mergeEnvChanges(envChanges, post.result.environmentChanges)
   }
 
   const cookiesSummary =
     sentCookies.length > 0 || receivedCookies.length > 0
-      ? maskCookies({ sent: sentCookies, received: receivedCookies }, envChanges)
+      ? maskCookies({ sent: sentCookies, received: receivedCookies })
       : undefined
 
   // Snapshot of the request as it went on the wire — but built from the masked
@@ -1055,7 +1065,7 @@ export async function execute(
   // transport-only, so it never leaves the send (nor needs masking).
   const received = { ...response }
   delete received.headerList
-  const responseMask = secretValueMask(envChanges)
+  const responseMask = secretValueMask()
   const maskedBody = responseMask(received.body)
   const maskedHeaders = Object.fromEntries(
     Object.entries(received.headers).map(([k, v]) => [k, responseMask(v)])
@@ -1078,7 +1088,7 @@ export async function execute(
   return {
     response: maskedResponse,
     ...(options.revealResponse && responseChanged ? { unmaskedResponse: received } : {}),
-    scriptResults: maskedScripts(scriptResults, envChanges),
+    scriptResults: maskedScripts(scriptResults),
     environmentChanges: envChanges,
     resolvedSettings,
     cookies: cookiesSummary,

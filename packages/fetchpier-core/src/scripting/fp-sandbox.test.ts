@@ -1276,6 +1276,40 @@ describe('environment proxy — set / remove / re-set bookkeeping', () => {
     })
     expect(outcome.result.environmentChanges).toBeUndefined()
   })
+
+  it('writtenValues lists every distinct value set on a tracked name, removed ones included', () => {
+    const outcome = runFpScript({
+      phase: 'pre-request',
+      script: `
+        fp.environment.set("token", "a");
+        fp.environment.set("token", "b");
+        fp.environment.set("token", "a");
+        fp.environment.remove("token");
+        fp.environment.set("plain", "p");
+        fp.environment.set("constructor", "c");
+      `,
+      request: baseRequest(),
+      environment: {},
+      variables: {},
+      trackWrittenValuesOf: new Set(['token', 'constructor'])
+    })
+    expect([...outcome.writtenValues]).toEqual([
+      ['token', ['a', 'b']],
+      ['constructor', ['c']]
+    ])
+  })
+
+  it('writtenValues is empty when no name is tracked', () => {
+    const outcome = runFpScript({
+      phase: 'post-response',
+      script: `fp.environment.set("token", "a");`,
+      request: baseRequest(),
+      response: baseResponse,
+      environment: {},
+      variables: {}
+    })
+    expect(outcome.writtenValues.size).toBe(0)
+  })
 })
 
 describe('post-response request immutability', () => {

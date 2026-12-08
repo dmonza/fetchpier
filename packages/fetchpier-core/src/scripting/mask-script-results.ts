@@ -14,14 +14,18 @@ import type { ScriptExecutionResult, ScriptResultsBundle } from '@shared/types'
 import { secretLogMask } from '../secrets/markers'
 
 /**
- * Build a substring mask over `valuesByName` (name → plaintext). Longer values
- * are replaced first so a secret containing another is masked whole. Empty
- * values are ignored — they would match between every character.
+ * Build a substring mask over `values`: a `name → plaintext` record, or a list
+ * of `[name, plaintext]` pairs when one name held several values during a send.
+ * Longer values are replaced first so a secret containing another is masked
+ * whole. Empty values are ignored — they would match between every character.
  */
-export function createValueMask(valuesByName: Record<string, string>): (text: string) => string {
-  const entries = Object.entries(valuesByName)
-    .filter(([, v]) => v.length > 0)
-    .sort(([, a], [, b]) => b.length - a.length)
+export function createValueMask(
+  values: Record<string, string> | ReadonlyArray<readonly [string, string]>
+): (text: string) => string {
+  const pairs: ReadonlyArray<readonly [string, string]> = Array.isArray(values)
+    ? values
+    : Object.entries(values)
+  const entries = pairs.filter(([, v]) => v.length > 0).sort(([, a], [, b]) => b.length - a.length)
   if (entries.length === 0) return (text) => text
   return (text) => {
     let out = text

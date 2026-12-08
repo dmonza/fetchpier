@@ -206,6 +206,55 @@ describe('CLI readiness — variables across requests', () => {
     expect(out).toContain('{secret:token}')
   })
 
+  // CLI-125
+  it('every value a secret held during the send stays masked when scripts replace it', async () => {
+    const OLD = 'OLD-SECRET-66cc'
+    const NEW = 'NEW-SECRET-77dd'
+    const LAST = 'LAST-SECRET-88ee'
+    const echo = await server.forGet('/echo-token').thenCallback((req) => ({
+      statusCode: 200,
+      body: `you sent ${req.headers['x-token']}`
+    }))
+    const ws = workspaceWith({
+      '01-rotate.http':
+        script(
+          'pre-request',
+          'const previous = fp.environment.get("token")',
+          `fp.environment.set("token", "${NEW}")`,
+          'fp.log("was", previous)'
+        ) +
+        script(
+          'post-response',
+          'fp.log("now", fp.environment.get("token"))',
+          `fp.environment.set("token", "${LAST}")`
+        ) +
+        '\nGET {{baseUrl}}/echo-token\nX-Token: {{token}}\n'
+    })
+    const { key, fpk } = await withSecrets(ws)
+    setEnvVariables(ws, { token: await secrets.encryptValue(key, 'token', OLD) })
+    const json = join(ws, 'report.json')
+
+    const { out, err } = await run(
+      ws,
+      {
+        reporters: [{ type: 'cli' }, { type: 'json', output: json }],
+        verbosity: 3,
+        saveHistory: true
+      },
+      { FETCHPIER_WORKSPACE_KEY: fpk }
+    )
+
+    expect((await echo.getSeenRequests())[0].headers['x-token']).toBe(NEW)
+    const report = readFileSync(json, 'utf-8')
+    for (const text of [out, err, report, ...historyTexts(ws)]) {
+      expect(text).not.toContain(OLD)
+      expect(text).not.toContain(NEW)
+    }
+    const unit = JSON.parse(report).units[0]
+    expect(unit.response.body).toBe('you sent {secret:token}')
+    expect(JSON.stringify(unit.scripts)).toContain('{secret:token}')
+  })
+
   // CLI-120
   it('--show-secrets shows the response as received, but the history stays masked', async () => {
     const FRESH = 'FRESH-SECRET-88bb'
