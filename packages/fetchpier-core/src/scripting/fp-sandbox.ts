@@ -27,6 +27,8 @@
 // add a test in `fp-sandbox.isolation.test.ts` that asserts it is present AND
 // synchronous AND doesn't widen the documented surface.
 import vm from 'node:vm'
+import { promiseHooks } from 'node:v8'
+import { performance } from 'node:perf_hooks'
 import type {
   HeaderEntry,
   HttpRequest,
@@ -70,6 +72,53 @@ const FORBIDDEN_GLOBALS: ReadonlyArray<string> = [
   '__dirname',
   '__filename'
 ]
+
+// ── Async syntax (ISS-0121) ─────────────────────────────────────────────────
+//
+// Shadowing `Promise` does not stop `async` functions, `await`, async
+// generators or `Array.fromAsync`: they create promises of the script's realm
+// without the identifier. Three measures keep the run synchronous:
+//
+// 1. The context is created with `microtaskMode: 'afterEvaluate'`, so a
+//    continuation after `await` runs inside `runInContext`, before the result
+//    is built and under the same timeout. Nothing of the script runs after.
+// 2. While the script runs, a V8 promise `init` hook sees every promise it
+//    creates. One promise fails the run with SYNC_ONLY_MESSAGE. From the second
+//    one on, each creation costs PROMISE_THROTTLE_MS of busy time inside the
+//    hook (a hook must never throw: V8 reports it as an uncaught exception and
+//    the process dies). That bounds the promises a run can create to about one
+//    per millisecond of its timeout, so the hook can keep them (and Node's own
+//    rejection tracker, which holds every rejected one, stays bounded too).
+// 3. After the run, every kept promise is marked handled (`markHandled`), so
+//    none of its rejections reaches the host's `unhandledRejection`. The core
+//    never installs a process listener.
+export const SYNC_ONLY_MESSAGE =
+  'Scripts must complete synchronously: async functions, await and promises are not supported.'
+export const SYNC_TEST_MESSAGE =
+  'Test callbacks must be synchronous: the callback returned a promise or a thenable.'
+
+const PROMISE_THROTTLE_MS = 1
+const hostPromisePrototype = Promise.prototype
+const hostPromiseThen = Promise.prototype.then
+const ignoreRejection = (): void => {}
+
+/**
+ * Attach a no-op rejection handler to a script promise without running script
+ * code. `then` looks up `promise.constructor` and then `constructor[Symbol.species]`,
+ * both of which a script can turn into getters. An own data property
+ * `constructor: undefined` makes `then` use the default constructor and skip
+ * both lookups. A promise the script froze keeps its inherited `constructor`,
+ * so it is handled only while the realm's `Promise.prototype.constructor` and
+ * `Promise[Symbol.species]` are still the ones captured before the script ran.
+ * A frozen promise of a tampered realm is left as is (a deliberately hostile
+ * script; see ISS-0371). The handler leaves the derived promise pending until
+ * the context is collected, which is harmless.
+ */
+function markHandled(promise: Promise<unknown>, pristine: () => boolean): void {
+  const ownConstructor = { value: undefined, configurable: true, writable: true }
+  if (!Reflect.defineProperty(promise, 'constructor', ownConstructor) && !pristine()) return
+  Reflect.apply(hostPromiseThen, promise, [undefined, ignoreRejection])
+}
 
 // ── Host-surface freeze ─────────────────────────────────────────────────────
 //
@@ -1029,7 +1078,16 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
   const expectFn = createExpect()
   const testFn = (name: string, fn: () => void): void => {
     try {
-      fn()
+      const returned: unknown = fn()
+      // Reading `then` may run a script getter: it runs here, inside the run
+      // and its timeout, and a throw is the test's failure like any other.
+      if (
+        returned !== null &&
+        (typeof returned === 'object' || typeof returned === 'function') &&
+        typeof (returned as { then?: unknown }).then === 'function'
+      ) {
+        throw new Error(SYNC_TEST_MESSAGE)
+      }
       testResults.push({ name: String(name), passed: true, seq: seq++ })
     } catch (err) {
       // `thrownMessage`, not `instanceof Error`: a script's Error is from the vm realm.
@@ -1083,8 +1141,28 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
   const context: Record<string, unknown> = {}
   vm.createContext(context, {
     name: `fp-sandbox:${phase}`,
-    codeGeneration: { strings: false, wasm: false }
+    codeGeneration: { strings: false, wasm: false },
+    microtaskMode: 'afterEvaluate'
   })
+
+  // The realm's own Promise intrinsics, captured before any script code runs,
+  // for `markHandled`'s check on a frozen promise.
+  const realmPromise = vm.runInContext('Promise', context) as PromiseConstructor
+  const realmPromisePrototype = realmPromise.prototype
+  const realmSpeciesGetter = Reflect.getOwnPropertyDescriptor(realmPromise, Symbol.species)?.get
+  const realmIsPristine = (promise: Promise<unknown>): boolean => {
+    const ctor = Reflect.getOwnPropertyDescriptor(realmPromisePrototype, 'constructor')
+    const species = Reflect.getOwnPropertyDescriptor(realmPromise, Symbol.species)
+    return (
+      Reflect.getPrototypeOf(promise) === realmPromisePrototype &&
+      !Object.hasOwn(promise, 'constructor') &&
+      ctor !== undefined &&
+      'value' in ctor &&
+      ctor.value === realmPromise &&
+      species?.get !== undefined &&
+      species.get === realmSpeciesGetter
+    )
+  }
 
   // Remove any configurable global that isn't on the whitelist. Many V8-defined
   // globals (Promise, SharedArrayBuffer, Atomics, WebAssembly, …) are
@@ -1138,12 +1216,30 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
   const shadowParams = FORBIDDEN_GLOBALS.join(', ')
   const wrappedScript = `(function(${shadowParams}) { "use strict"; return (function() {\n${script}\n${SCRIPT_WRAPPER_FOOTER}`
 
+  // Promises of the script's realm, kept only while the run lasts. The throttle
+  // in the hook bounds their number (see "Async syntax" at the top). A host
+  // promise is never one of them: host code creates none while the script runs.
+  const scriptPromises: Promise<unknown>[] = []
+  const stopPromiseHook = promiseHooks.onInit((promise: Promise<unknown>) => {
+    if (Reflect.getPrototypeOf(promise) === hostPromisePrototype) return
+    scriptPromises.push(promise)
+    if (scriptPromises.length === 1) return
+    const until = performance.now() + PROMISE_THROTTLE_MS
+    while (performance.now() < until) {
+      // Busy wait: the vm timeout can still interrupt it.
+    }
+  })
+
   try {
     vm.runInContext(wrappedScript, context, {
       timeout: timeoutMs,
       displayErrors: true,
       filename: scriptFile
     })
+    if (scriptPromises.length > 0) {
+      result.success = false
+      result.error = { message: SYNC_ONLY_MESSAGE }
+    }
   } catch (err) {
     // Timeouts surface as a vm-generated Error; syntax errors too.
     result.success = false
@@ -1152,6 +1248,14 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
       message: e?.message ?? String(err),
       stack: typeof e?.stack === 'string' ? scriptOnlyStack(e.stack, scriptFile) : e?.stack
     }
+  } finally {
+    stopPromiseHook()
+    // No script code runs past this point (afterEvaluate: the context's
+    // microtask queue is never drained again), so a promise that is not
+    // rejected yet never will be. Mark every one before Node's rejection
+    // tracker runs, at the end of the current tick.
+    for (const promise of scriptPromises) markHandled(promise, () => realmIsPristine(promise))
+    scriptPromises.length = 0
   }
 
   // Build modifiedRequest (only meaningful in pre-request)
