@@ -867,6 +867,7 @@
       "invalidPort": "Enter a port from 1 to 65535, or leave it empty for any port.",
       "certNotPem": "The file has no PEM certificate. Export it in PEM (Base64) format and try again.",
       "certInvalid": "The file contains a PEM certificate that cannot be read.",
+      "caHasPrivateKey": "The file contains a private key, so it was not imported. A CA is imported without its key: pick the file that holds only the certificate.",
       "keyNotPem": "The file has no PEM private key.",
       "keyInvalid": "The private key in the file cannot be read.",
       "pfxTruncated": "The PFX file is empty or truncated.",

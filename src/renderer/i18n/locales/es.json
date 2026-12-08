@@ -867,6 +867,7 @@
       "invalidPort": "Ingresá un puerto de 1 a 65535, o dejalo vacío para cualquier puerto.",
       "certNotPem": "El archivo no tiene un certificado PEM. Exportalo en formato PEM (Base64) y probá de nuevo.",
       "certInvalid": "El archivo contiene un certificado PEM que no se puede leer.",
+      "caHasPrivateKey": "El archivo contiene una clave privada, así que no se importó. Una CA se importa sin su clave: elegí el archivo que tiene solo el certificado.",
       "keyNotPem": "El archivo no tiene una clave privada PEM.",
       "keyInvalid": "La clave privada del archivo no se puede leer.",
       "pfxTruncated": "El archivo PFX está vacío o truncado.",

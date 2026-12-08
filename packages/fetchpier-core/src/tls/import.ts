@@ -2,6 +2,8 @@ import { promises as fs } from 'node:fs'
 import { X509Certificate, createPrivateKey } from 'node:crypto'
 
 const PEM_CERT_RE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g
+/** Any PEM private-key label: PKCS#8, encrypted PKCS#8, and the traditional RSA / EC / DSA forms. */
+const PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/
 
 /**
  * Stable reasons a certificate import or edit is refused. The desktop maps each
@@ -15,6 +17,7 @@ export type TlsImportErrorCode =
   | 'TLS_FILES_REQUIRED'
   | 'TLS_CERT_NOT_PEM'
   | 'TLS_CERT_INVALID'
+  | 'TLS_CA_HAS_PRIVATE_KEY'
   | 'TLS_KEY_NOT_PEM'
   | 'TLS_KEY_INVALID'
   | 'TLS_PFX_TRUNCATED'
@@ -47,6 +50,29 @@ export interface ImportedFile {
  */
 export async function readPemCertFile(sourcePath: string): Promise<ImportedFile> {
   const content = await fs.readFile(sourcePath)
+  return validatePemCerts(content)
+}
+
+/**
+ * Read and validate a PEM file imported as a CA (single or bundle). Same checks
+ * as `readPemCertFile`, plus: a file that holds any PRIVATE KEY block is
+ * refused before anything is written. A CA file is copied as-is into its scope
+ * folder, and the workspace one (`.fetchpier/certs/`) is committed with the
+ * workspace, so a bundled key would otherwise reach version control. The
+ * client-certificate path keeps `readPemCertFile`: its key is stored on purpose.
+ */
+export async function readPemCaFile(sourcePath: string): Promise<ImportedFile> {
+  const content = await fs.readFile(sourcePath)
+  if (PEM_PRIVATE_KEY_RE.test(content.toString('utf-8'))) {
+    throw new TlsImportError(
+      'TLS_CA_HAS_PRIVATE_KEY',
+      'File contains a PEM PRIVATE KEY block; a CA is imported from its certificate-only file'
+    )
+  }
+  return validatePemCerts(content)
+}
+
+function validatePemCerts(content: Buffer): ImportedFile {
   const text = content.toString('utf-8')
   const blocks = text.match(PEM_CERT_RE)
   if (!blocks || blocks.length === 0) {

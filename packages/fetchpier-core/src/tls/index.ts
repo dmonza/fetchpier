@@ -22,7 +22,13 @@ export type {
 } from './resolve'
 export { matchClientCertificate } from './matcher'
 export type { CandidateScope, ClientCertCandidate, ClientCertMatch } from './matcher'
-export { readPemCertFile, readPemKeyFile, readPfxFile, TlsImportError } from './import'
+export {
+  readPemCaFile,
+  readPemCertFile,
+  readPemKeyFile,
+  readPfxFile,
+  TlsImportError
+} from './import'
 export type { ImportedFile } from './import'
 export {
   workspaceCertsDir,

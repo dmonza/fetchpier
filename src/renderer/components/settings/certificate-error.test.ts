@@ -15,6 +15,7 @@ describe('certificateErrorText (TLS-12)', () => {
     ['TLS_FILES_REQUIRED', 'certificates.errors.fileRequired'],
     ['TLS_CERT_NOT_PEM', 'certificates.errors.certNotPem'],
     ['TLS_CERT_INVALID', 'certificates.errors.certInvalid'],
+    ['TLS_CA_HAS_PRIVATE_KEY', 'certificates.errors.caHasPrivateKey'],
     ['TLS_KEY_NOT_PEM', 'certificates.errors.keyNotPem'],
     ['TLS_KEY_INVALID', 'certificates.errors.keyInvalid'],
     ['TLS_PFX_TRUNCATED', 'certificates.errors.pfxTruncated'],

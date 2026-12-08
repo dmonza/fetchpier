@@ -6,7 +6,13 @@ import { CoreError } from '../shared/context'
 import { assertSafeIdentifier } from '../workspace/safe-path'
 import { canonicalCertFilename, workspaceCertsDir } from './paths'
 import { normalizeHostPattern } from './matcher'
-import { readPemCertFile, readPemKeyFile, readPfxFile, TlsImportError } from './import'
+import {
+  readPemCaFile,
+  readPemCertFile,
+  readPemKeyFile,
+  readPfxFile,
+  TlsImportError
+} from './import'
 import { atomicWriteFile } from '../workspace/atomic-write'
 
 /**
@@ -245,7 +251,7 @@ export function createTlsStore(deps: TlsStoreDeps): TlsStore {
   // ── Add ──────────────────────────────────────────────────────────────────
 
   async function addCA(args: AddCAArgs): Promise<CACertEntry> {
-    const { content } = await readPemCertFile(args.sourcePath)
+    const { content } = await readPemCaFile(args.sourcePath)
     const dir = scopeCertsDir(args.scope)
     if (!dir) throw new Error('No active workspace — cannot add workspace CA')
 

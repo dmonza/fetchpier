@@ -3,7 +3,13 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, createPrivateKey } from 'node:crypto'
-import { readPemCertFile, readPemKeyFile, readPfxFile, TlsImportError } from './import'
+import {
+  readPemCaFile,
+  readPemCertFile,
+  readPemKeyFile,
+  readPfxFile,
+  TlsImportError
+} from './import'
 
 let tmpRoot: string
 
@@ -86,6 +92,85 @@ describe('readPemCertFile', () => {
     const p = await writeFixture('malformed.pem', malformed)
     await expect(readPemCertFile(p)).rejects.toBeInstanceOf(TlsImportError)
     await expect(readPemCertFile(p)).rejects.toMatchObject({ code: 'TLS_CERT_INVALID' })
+  })
+})
+
+// ISS-0148 — a CA import never copies key material: the workspace-scope CA
+// folder is committed with the workspace, so a bundled private key would reach
+// version control without the user noticing.
+describe('readPemCaFile (ISS-0148)', () => {
+  function keyPem(kind: 'pkcs8' | 'pkcs1' | 'ec' | 'encrypted'): string {
+    if (kind === 'ec') {
+      return generateKeyPairSync('ec', {
+        namedCurve: 'prime256v1',
+        privateKeyEncoding: { type: 'sec1', format: 'pem' }
+      }).privateKey
+    }
+    if (kind === 'encrypted') {
+      return generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        privateKeyEncoding: {
+          type: 'pkcs8',
+          format: 'pem',
+          cipher: 'aes-256-cbc',
+          passphrase: 'pw'
+        }
+      }).privateKey
+    }
+    return generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: kind, format: 'pem' }
+    }).privateKey
+  }
+
+  it('accepts a certificate-only file and a bundle, unchanged', async () => {
+    const single = await readPemCaFile(await writeFixture('ca-only.pem', VALID_PEM_CERT))
+    expect(single.certCount).toBe(1)
+    expect(single.content.toString('utf-8')).toBe(VALID_PEM_CERT)
+    const bundle = await readPemCaFile(
+      await writeFixture('ca-bundle.pem', VALID_PEM_CERT + VALID_PEM_CERT)
+    )
+    expect(bundle.certCount).toBe(2)
+  })
+
+  it.each([
+    ['PKCS#8 key before the certificate', () => keyPem('pkcs8') + VALID_PEM_CERT],
+    ['PKCS#8 key after the certificate', () => VALID_PEM_CERT + keyPem('pkcs8')],
+    ['traditional RSA key', () => keyPem('pkcs1') + VALID_PEM_CERT],
+    ['EC key', () => keyPem('ec') + VALID_PEM_CERT],
+    ['encrypted PKCS#8 key', () => keyPem('encrypted') + VALID_PEM_CERT],
+    ['key between two certificates', () => VALID_PEM_CERT + keyPem('pkcs8') + VALID_PEM_CERT],
+    ['key only, no certificate', () => keyPem('pkcs8')]
+  ])('rejects a file holding a private key: %s', async (_name, build) => {
+    const p = await writeFixture('ca-with-key.pem', build())
+    const err = await readPemCaFile(p).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(TlsImportError)
+    expect(err).toMatchObject({
+      code: 'TLS_CA_HAS_PRIVATE_KEY',
+      message: expect.stringMatching(/^TLS_CA_HAS_PRIVATE_KEY: /)
+    })
+    // The reason names the problem, never the key material.
+    expect((err as Error).message).not.toMatch(/BEGIN|MII/)
+  })
+
+  it('keeps the certificate checks for a file without a key', async () => {
+    await expect(
+      readPemCaFile(await writeFixture('ca-garbage.pem', 'not a cert\n'))
+    ).rejects.toMatchObject({ code: 'TLS_CERT_NOT_PEM' })
+    await expect(
+      readPemCaFile(
+        await writeFixture(
+          'ca-malformed.pem',
+          '-----BEGIN CERTIFICATE-----\nnot-base64-at-all\n-----END CERTIFICATE-----\n'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'TLS_CERT_INVALID' })
+  })
+
+  it('leaves the client-certificate reader accepting a certificate bundled with its key', async () => {
+    const p = await writeFixture('client-combined.pem', VALID_PEM_CERT + generatePemKey())
+    const result = await readPemCertFile(p)
+    expect(result.certCount).toBe(1)
   })
 })
 

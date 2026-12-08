@@ -473,6 +473,81 @@ describe('remove — files shared by several entries', () => {
   })
 })
 
+// ISS-0148 — a CA file that also holds a private key is refused before anything
+// is written: the workspace scope's `.fetchpier/certs/` is committed with the
+// workspace. The client-certificate path keeps accepting a combined file.
+describe('addCA — a CA file bundled with a private key', () => {
+  let root: string
+  let ws: string
+  let combined: string
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'fp-ca-key-'))
+    ws = join(root, 'ws')
+    await fs.mkdir(ws)
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+    })
+    combined = join(root, 'proxy-ca.pem')
+    await fs.writeFile(combined, privateKey + VALID_PEM_CERT)
+  })
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+
+  function makeWorkspaceStore(): { store: TlsStore; current: () => TlsScopeSettings } {
+    let workspaceTls: TlsScopeSettings = {
+      caCertificates: [{ id: 'ca-existing', file: 'ca-existing-0000.pem' }],
+      clientCertificates: []
+    }
+    const store = createTlsStore({
+      appCertsDir: () => join(root, 'app-certs'),
+      getWorkspacePath: () => ws,
+      readAppTls: () => undefined,
+      writeAppTls: (next) => next,
+      readWorkspaceTls: async () => workspaceTls,
+      writeWorkspaceTls: async (_ws, next) => {
+        workspaceTls = next
+        return next
+      }
+    })
+    return { store, current: () => workspaceTls }
+  }
+
+  it('rejects the workspace import, writes no file and keeps the CA list', async () => {
+    const { store, current } = makeWorkspaceStore()
+    const before = current()
+    await expect(store.addCA({ scope: 'workspace', sourcePath: combined })).rejects.toMatchObject({
+      code: 'TLS_CA_HAS_PRIVATE_KEY'
+    })
+    const certsDir = join(ws, '.fetchpier', 'certs')
+    const written = (await exists(certsDir)) ? await readdir(certsDir) : []
+    expect(written).toEqual([])
+    expect(current()).toBe(before)
+  })
+
+  it('rejects the app-scope import the same way', async () => {
+    const { store } = makeWorkspaceStore()
+    await expect(store.addCA({ scope: 'app', sourcePath: combined })).rejects.toBeInstanceOf(
+      TlsImportError
+    )
+    expect(await exists(join(root, 'app-certs'))).toBe(false)
+  })
+
+  it('still imports a PEM client certificate whose certificate file also holds its key', async () => {
+    const { store, current } = makeWorkspaceStore()
+    const entry = await store.addClient({
+      scope: 'workspace',
+      host: 'api.example.com',
+      type: 'pem',
+      sourcePaths: { certPath: combined, keyPath: combined }
+    })
+    expect(current().clientCertificates.map((c) => c.id)).toEqual([entry.id])
+    expect(await exists(join(ws, '.fetchpier', 'certs', entry.certFile!))).toBe(true)
+  })
+})
+
 // TLS-06 — entries written by hand (or moved from a CLI run file) may carry no
 // id. Each gets a stable generated id on load, persisted on the next write, and
 // a missing or empty id never matches an entry.
