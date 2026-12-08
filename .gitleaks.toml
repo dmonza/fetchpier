@@ -1,0 +1,11 @@
+# gitleaks rules for this repository: the default rules plus the exceptions below.
+# The harness train and sync-public read this file from main, never from the commits they
+# scan, so a change here applies only once it is on main (train.human_paths sends a branch
+# that changes it to the owner).
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Throwaway keys of the TLS test fixtures (self-signed or expired, made by test/fixtures/tls/generate.sh)"
+targetRules = ["private-key"]
+paths = ['''^test/fixtures/tls/[^/]+\.key$''']
