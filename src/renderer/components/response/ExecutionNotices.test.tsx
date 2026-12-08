@@ -110,6 +110,21 @@ describe('ExecutionNotices', () => {
     expect(el.textContent).toContain('response.notices.envWriteFailed:{"name":"old"}')
     expect(el.textContent).not.toContain('envWriteKeyMismatch')
   })
+
+  // ISS-0138: the warning has to be visible, not only a log line.
+  it('explains an ignored encrypted local value, by what the shared side now holds', () => {
+    const el = render(
+      <ExecutionNotices
+        warnings={[
+          { code: 'LOCAL_SECRET_ORPHANED', name: 'token', shared: 'plain' },
+          { code: 'LOCAL_SECRET_ORPHANED', name: 'gone', shared: 'absent' }
+        ]}
+      />
+    )
+    expect(el.querySelectorAll('li')).toHaveLength(2)
+    expect(el.textContent).toContain('response.notices.localSecretOrphanedPlain:{"name":"token"}')
+    expect(el.textContent).toContain('response.notices.localSecretOrphanedAbsent:{"name":"gone"}')
+  })
 })
 
 describe('ResponseSize', () => {

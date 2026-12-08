@@ -137,6 +137,56 @@ describe('mergeEnvironmentLayers — secret overrides', () => {
   })
 })
 
+// ISS-0138: a pulled change made a secret plain, or removed it, on another
+// machine; the local layer still holds that name's ciphertext.
+describe('mergeEnvironmentLayers — encrypted local value under a non-secret name', () => {
+  it.each([
+    ['current keyId', KEY_ID],
+    ['stale keyId', 'OLDKEYID']
+  ])('shared plain: orphan, falls back to the shared plain value (%s)', (_label, fileKeyId) => {
+    const merged = mergeEnvironmentLayers(
+      { variables: { apiToken: 'team-plain' } },
+      local({ apiToken: 'enc:v1:LOCAL' }, fileKeyId),
+      KEY_ID
+    )
+    expect(merged.variables.apiToken).toBe('team-plain')
+    expect(merged.secretsMap).toEqual({})
+    expect(merged.orphans).toEqual(['apiToken'])
+    expect(merged.secrecyOrphans).toEqual(['apiToken'])
+    expect(merged.overrides).toEqual([])
+    expect(merged.localOnly).toEqual([])
+  })
+
+  it('absent from shared: orphan, contributes no variable at all', () => {
+    const merged = mergeEnvironmentLayers(
+      { variables: { baseUrl: 'https://api.example.com' } },
+      local({ apiToken: 'enc:v1:LOCAL', debugFlag: 'true' }, KEY_ID),
+      KEY_ID
+    )
+    expect(merged.variables).toEqual({ baseUrl: 'https://api.example.com', debugFlag: 'true' })
+    expect('apiToken' in merged.variables).toBe(false)
+    expect(merged.orphans).toEqual(['apiToken'])
+    expect(merged.secrecyOrphans).toEqual(['apiToken'])
+    expect(merged.localOnly).toEqual(['debugFlag'])
+  })
+
+  it('absent from a workspace with no manifest and no shared map: still never plain', () => {
+    const merged = mergeEnvironmentLayers({}, local({ apiToken: 'enc:v1:LOCAL' }), undefined)
+    expect(merged.variables).toEqual({})
+    expect(merged.secrecyOrphans).toEqual(['apiToken'])
+  })
+
+  it('a key-mismatch orphan of a shared secret is not a secrecy orphan', () => {
+    const merged = mergeEnvironmentLayers(
+      { variables: { apiToken: 'enc:v1:SHARED' } },
+      local({ apiToken: 'enc:v1:LOCAL' }, 'OLDKEYID'),
+      KEY_ID
+    )
+    expect(merged.orphans).toEqual(['apiToken'])
+    expect(merged.secrecyOrphans).toEqual([])
+  })
+})
+
 describe('mergeEnvironmentLayers — needed-key analysis spans layers', () => {
   it('a run touching only plain values (local or shared) needs no secret', () => {
     const merged = mergeEnvironmentLayers(

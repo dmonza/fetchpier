@@ -175,3 +175,84 @@ describe('CLI local value layer (REQ-0074)', () => {
     ).rejects.toMatchObject({ code: 'SECRETS_VALUE_UNSET' })
   })
 })
+
+// ISS-0138: a teammate made `apiToken` plain (or deleted it) and the change was
+// pulled; this machine's local layer still holds the old ciphertext. The CLI
+// never sends it, warns with its own code (JSON report too) and writes nothing.
+describe('CLI local value layer — ciphertext under a name no longer secret (ISS-0138)', () => {
+  async function seed(shared: Record<string, string>): Promise<{ ws: string; fpk: string }> {
+    const ws = baseWorkspace()
+    const k = await secrets.generateWorkspaceKey()
+    writeFileSync(
+      join(ws, '.fetchpier', 'secrets.json'),
+      secrets.serializeManifest(await secrets.buildManifest(k))
+    )
+    writeEnv(ws, { variables: { baseUrl: server.url, ...shared } })
+    await secrets.writeLocalValues(ws, 'default', {
+      version: 1,
+      keyId: secrets.deriveKeyId(k),
+      variables: { apiToken: await secrets.encryptValue(k, 'apiToken', 'MY-LOCAL-SECRET') }
+    })
+    writeReq(ws, 'GET {{baseUrl}}/who\nX-Token: {{apiToken}}\n')
+    return { ws, fpk: secrets.formatKey(k) }
+  }
+
+  async function runIt(
+    ws: string,
+    fpk: string
+  ): Promise<{ err: string; report: { warnings?: Array<{ message: string; detail?: unknown }> } }> {
+    let err = ''
+    const json = join(ws, 'report.json')
+    await executeRun(
+      {
+        paths: ['requests/req.http'],
+        workspace: ws,
+        reporters: [{ type: 'cli' }, { type: 'json', output: json }]
+      },
+      {
+        cwd: ws,
+        env: { FETCHPIER_WORKSPACE_KEY: fpk } as NodeJS.ProcessEnv,
+        reporterContext: { write: () => {}, writeErr: (l: string) => (err += l) }
+      }
+    )
+    return { err, report: JSON.parse(readFileSync(json, 'utf-8')) }
+  }
+
+  it('shared plain: sends the shared value, warns with LOCAL_SECRET_ORPHANED, file untouched', async () => {
+    const endpoint = await server.forGet('/who').thenReply(200, 'ok')
+    const { ws, fpk } = await seed({ apiToken: 'team-plain' })
+    const valuesPath = secrets.localValuesPath(ws, 'default')
+    const before = readFileSync(valuesPath, 'utf-8')
+
+    const { err, report } = await runIt(ws, fpk)
+
+    const seen = await endpoint.getSeenRequests()
+    expect(seen[0].headers['x-token']).toBe('team-plain')
+    expect(readFileSync(valuesPath, 'utf-8')).toBe(before)
+    expect(err).toMatch(/Warning: .*"apiToken".*no longer marks it secret/)
+    // Not mistaken for a key-rotation orphan.
+    expect(err).not.toMatch(/different workspace key/)
+    expect(report.warnings?.map((w) => w.detail)).toContainEqual({
+      code: 'LOCAL_SECRET_ORPHANED',
+      name: 'apiToken',
+      shared: 'plain'
+    })
+  })
+
+  it('absent from shared: never sends the ciphertext, warns with shared: absent', async () => {
+    const endpoint = await server.forGet('/who').thenReply(200, 'ok')
+    const { ws, fpk } = await seed({})
+
+    const { err, report } = await runIt(ws, fpk)
+
+    const seen = await endpoint.getSeenRequests()
+    expect(String(seen[0].headers['x-token'] ?? '')).not.toContain('enc:')
+    expect(err).toMatch(/Warning: .*"apiToken".*no longer has it/)
+    expect(err).not.toMatch(/different workspace key/)
+    expect(report.warnings?.map((w) => w.detail)).toContainEqual({
+      code: 'LOCAL_SECRET_ORPHANED',
+      name: 'apiToken',
+      shared: 'absent'
+    })
+  })
+})

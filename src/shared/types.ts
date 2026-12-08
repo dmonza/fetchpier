@@ -436,6 +436,19 @@ export interface UndefinedEnvReferenceWarning {
 }
 
 /**
+ * A variable the request uses has an encrypted value in this machine's local
+ * layer, but the shared environment no longer marks it secret: it was made
+ * plain (`shared: 'plain'`, the shared value was sent instead) or removed
+ * (`shared: 'absent'`, the variable had no value). The encrypted value is never
+ * sent and the local file is left as it is. Names only.
+ */
+export interface LocalSecretOrphanedWarning {
+  code: 'LOCAL_SECRET_ORPHANED'
+  name: string
+  shared: 'plain' | 'absent'
+}
+
+/**
  * `http.findings.disabledRules` names a rule id this version does not know. It is
  * ignored (and kept on save — it may belong to a newer version). Names the id only.
  */
@@ -462,6 +475,7 @@ export interface FindingsEvaluationFailedWarning {
 /** Non-fatal advisories a send can produce. Consumers switch on `code`. */
 export type ExecutionWarning =
   | UndefinedEnvReferenceWarning
+  | LocalSecretOrphanedWarning
   | QueryDecodeWarning
   | UnresolvedVariableWarning
   | CookieRejectedWarning

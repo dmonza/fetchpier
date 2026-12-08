@@ -7,7 +7,8 @@ import type { ExecutionWarning } from '../../../shared/types'
  * The advisories shown as a dismissible notice in the response area: the ones
  * about the send itself that would otherwise only have reached a log — the cookie
  * jar or TLS material could not be used, HTTP/2 was downgraded, a Content-Type
- * was replaced, a script write could not be saved. Cookie advisories belong to
+ * was replaced, a script write could not be saved, an encrypted local value was
+ * ignored because the shared environment no longer marks it secret. Cookie advisories belong to
  * the Cookies section, decoding ones to the size indicator, and variable / query
  * ones to the editor; they are deliberately not repeated here.
  */
@@ -20,6 +21,7 @@ type NoticeWarning = Extract<
       | 'HTTP2_DOWNGRADED'
       | 'CONTENT_TYPE_REPLACED'
       | 'ENV_WRITE_NOT_PERSISTED'
+      | 'LOCAL_SECRET_ORPHANED'
   }
 >
 
@@ -28,7 +30,8 @@ const NOTICE_CODES: ReadonlySet<ExecutionWarning['code']> = new Set([
   'TLS_MATERIAL_UNAVAILABLE',
   'HTTP2_DOWNGRADED',
   'CONTENT_TYPE_REPLACED',
-  'ENV_WRITE_NOT_PERSISTED'
+  'ENV_WRITE_NOT_PERSISTED',
+  'LOCAL_SECRET_ORPHANED'
 ])
 
 export function noticeWarningsOf(warnings: ExecutionWarning[] | undefined): NoticeWarning[] {
@@ -58,6 +61,10 @@ export function ExecutionNotices({ warnings }: ExecutionNoticesProps): React.JSX
         return t('response.notices.http2Downgraded')
       case 'CONTENT_TYPE_REPLACED':
         return t('response.notices.contentTypeReplaced')
+      case 'LOCAL_SECRET_ORPHANED':
+        return w.shared === 'plain'
+          ? t('response.notices.localSecretOrphanedPlain', { name: w.name })
+          : t('response.notices.localSecretOrphanedAbsent', { name: w.name })
       case 'ENV_WRITE_NOT_PERSISTED':
         switch (w.reason) {
           case 'KEY_MISSING':

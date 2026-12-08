@@ -426,6 +426,8 @@
       "envWriteKeyMissing": "El script asignó el secreto \"{{name}}\", pero no se pudo guardar: el workspace está bloqueado.",
       "envWriteKeyMismatch": "El script asignó el secreto \"{{name}}\", pero no se pudo guardar: los valores locales de este environment usan una clave anterior del workspace.",
       "envWriteFailed": "El script cambió \"{{name}}\", pero el cambio no se pudo guardar en los valores locales de este environment.",
+      "localSecretOrphanedPlain": "Tu valor local de \"{{name}}\" está cifrado, pero este environment ya no lo marca como secreto, así que no se usó y se envió el valor compartido. Ingresá un valor local nuevo si lo necesitás.",
+      "localSecretOrphanedAbsent": "Tu valor local de \"{{name}}\" está cifrado, pero este environment ya no tiene esa variable como secreto, así que no se usó y la variable quedó sin valor. Ingresá un valor local nuevo si lo necesitás.",
       "dismiss": "Descartar"
     },
     "empty": "Enviá un request para ver la respuesta",

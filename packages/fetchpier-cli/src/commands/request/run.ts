@@ -166,6 +166,12 @@ function describeWarning(relPath: string, w: ExecutionWarning): string {
         `${relPath}: variable "${w.name}" comes from {{$env.${w.envName}}}, which is not ` +
         `defined in .env or the environment; it was sent empty.`
       )
+    case 'LOCAL_SECRET_ORPHANED':
+      return w.shared === 'plain'
+        ? `${relPath}: the local value of "${w.name}" is encrypted, but the environment no longer marks it ` +
+            `secret; it was not used and the shared value was sent. The local values file is left as it is.`
+        : `${relPath}: the local value of "${w.name}" is encrypted, but the environment no longer has it; ` +
+            `it was not used and the variable had no value. The local values file is left as it is.`
     case 'ENV_WRITE_NOT_PERSISTED':
       return w.reason === 'KEY_MISSING'
         ? `${relPath}: secret variable "${w.name}" was set by a script but not saved to the local values: ` +
@@ -360,10 +366,14 @@ export async function executeRun(options: RunOptions, deps: RunDeps = {}): Promi
   // REQ-0074/0076: the CLI never re-wraps or removes orphans (that would mutate
   // the working tree in CI). Encrypted overrides under a stale keyId are ignored
   // for this run — resolution falls back to the shared value.
-  if (session.orphans.length > 0) {
+  // ISS-0138: ciphertext under a name the shared layer no longer marks secret is
+  // an orphan too, but for another cause: each send that uses it says so itself
+  // (`LOCAL_SECRET_ORPHANED`), so it is left out of this key-rotation message.
+  const keyOrphans = session.orphans.filter((n) => !session.secrecyOrphans.includes(n))
+  if (keyOrphans.length > 0) {
     emit(reporters, (r) =>
       r.warn(
-        `local override(s) ${session.orphans.join(', ')} in environment ` +
+        `local override(s) ${keyOrphans.join(', ')} in environment ` +
           `"${resolvedEnv.folder}" were written under a different workspace key and are ignored ` +
           `for this run; resolution falls back to the shared value.`
       )

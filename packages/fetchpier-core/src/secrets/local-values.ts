@@ -52,8 +52,18 @@ export interface MergedEnvironment {
   overrides: string[]
   /** Names present only in the local layer (in no shared map). */
   localOnly: string[]
-  /** Secret-named local enc values under a stale keyId — fell back to shared. */
+  /**
+   * Local `enc:` values that are not applied — resolution falls back to shared:
+   * a secret-named value under a stale keyId, or any `enc:` value whose name is
+   * plain or absent in the shared layer (see {@link secrecyOrphans}).
+   */
   orphans: string[]
+  /**
+   * The subset of {@link orphans} whose name is plain or absent in the shared
+   * layer (a teammate made it plain or deleted it, and the change was pulled).
+   * The ciphertext is never used as a plain value; the file is left untouched.
+   */
+  secrecyOrphans: string[]
   /** Secret-named local values that are plaintext (hand-edited) — fell back to shared. */
   invalid: string[]
 }
@@ -335,6 +345,9 @@ async function persistLocked(
  *    differs → **orphan** (fall back to shared; a rotation happened elsewhere and
  *    the desktop will re-wrap, the CLI runs read-only). If plaintext (hand-edited)
  *    → **invalid** (fall back to shared).
+ *  - `v` is `enc:` but `n` is plain or absent in the shared layer → **orphan**
+ *    (also listed in `secrecyOrphans`): the read path treats any `enc:` value as
+ *    ciphertext, so it never becomes a plain value; a shared plain value stays.
  *  - `n` is a shared **plain** variable: override the plain value.
  *  - `n` is in neither shared map: **local-only** plaintext variable.
  */
@@ -354,6 +367,7 @@ export function mergeEnvironmentLayers(
   const overrides: string[] = []
   const localOnly: string[] = []
   const orphans: string[] = []
+  const secrecyOrphans: string[] = []
   const invalid: string[] = []
 
   const sharedHas = (n: string): boolean =>
@@ -378,6 +392,13 @@ export function mergeEnvironmentLayers(
       }
       continue
     }
+    if (isEncryptedValue(value)) {
+      // ISS-0138: ciphertext under a name the shared layer no longer marks secret
+      // (made plain or deleted elsewhere, then pulled). Never a plain value.
+      orphans.push(name)
+      secrecyOrphans.push(name)
+      continue
+    }
     if (isSharedPlain(name)) {
       variables[name] = value
       overrides.push(name)
@@ -388,5 +409,5 @@ export function mergeEnvironmentLayers(
     localOnly.push(name)
   }
 
-  return { variables, secretsMap, overrides, localOnly, orphans, invalid }
+  return { variables, secretsMap, overrides, localOnly, orphans, secrecyOrphans, invalid }
 }

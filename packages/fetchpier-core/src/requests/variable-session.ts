@@ -22,6 +22,7 @@ import type {
   EnvironmentChanges,
   EnvWriteNotPersistedWarning,
   HttpRequest,
+  LocalSecretOrphanedWarning,
   UndefinedEnvReferenceWarning
 } from '@shared/types'
 import type { Workspace } from '../workspace/handle'
@@ -63,9 +64,11 @@ export interface PreparedSend {
   secretNames: string[]
   /**
    * Advisories about this send's variables, known before it goes out: a used
-   * variable whose value came from a `{{$env.NAME}}` no source defines.
+   * variable whose value came from a `{{$env.NAME}}` no source defines, and a
+   * used variable whose local value is ciphertext under a name the shared layer
+   * no longer marks secret (ISS-0138).
    */
-  warnings: UndefinedEnvReferenceWarning[]
+  warnings: Array<UndefinedEnvReferenceWarning | LocalSecretOrphanedWarning>
   /** Decrypt the secrets a client-certificate passphrase references (lazy). */
   resolvePassphraseSecrets(names: string[]): Promise<Record<string, string>>
 }
@@ -73,6 +76,11 @@ export interface PreparedSend {
 export interface VariableSession {
   /** Secret-named local overrides written under a different key — ignored (resolution falls back to shared). */
   readonly orphans: string[]
+  /**
+   * The subset of `orphans` that are ciphertext under a name plain or absent in
+   * the shared layer — never used as a plain value; the file is left untouched.
+   */
+  readonly secrecyOrphans: string[]
   prepare(request: HttpRequest): Promise<PreparedSend>
   /** Apply a send's environment changes to every later send; persist them per the policy. */
   apply(changes: EnvironmentChanges | undefined): Promise<EnvWriteNotPersistedWarning[]>
@@ -122,9 +130,14 @@ export async function createVariableSession(
       options.basePlainVariables ?? sharedPlain,
       options.processEnv
     )
+  // The plain local values the merge applied (plain overrides + local-only),
+  // taken from its output rather than re-derived: an orphan (ciphertext under a
+  // name the shared layer no longer marks secret — ISS-0138) is never plain.
   const localPlain: Record<string, string> = {}
-  for (const [name, value] of Object.entries(local.variables)) {
-    if (classifyLocalWrite(name, shared) === 'plain') localPlain[name] = value
+  for (const name of [...merged.overrides, ...merged.localOnly]) {
+    if (Object.prototype.hasOwnProperty.call(merged.variables, name)) {
+      localPlain[name] = merged.variables[name]
+    }
   }
   const layeredPlain: Record<string, string> = {
     ...resolvedBase,
@@ -187,6 +200,7 @@ export async function createVariableSession(
 
   return {
     orphans: merged.orphans,
+    secrecyOrphans: merged.secrecyOrphans,
 
     async prepare(request: HttpRequest): Promise<PreparedSend> {
       const plain: Record<string, string> = { ...layeredPlain }
@@ -205,7 +219,19 @@ export async function createVariableSession(
       // A variable the request uses whose value is still the one an undefined
       // `{{$env.NAME}}` emptied — not replaced by a local value, an override or
       // a script write. Variables the request does not use stay silent.
-      const warnings: UndefinedEnvReferenceWarning[] = []
+      const warnings: Array<UndefinedEnvReferenceWarning | LocalSecretOrphanedWarning> = []
+      // ISS-0138: a used variable whose local ciphertext was ignored because the
+      // shared layer no longer marks it secret — unless an override or a script
+      // write supplied the value.
+      for (const name of merged.secrecyOrphans) {
+        if (!referenced.has(name)) continue
+        if (name in (options.overrides ?? {}) || name in overlaySet) continue
+        warnings.push({
+          code: 'LOCAL_SECRET_ORPHANED',
+          name,
+          shared: Object.prototype.hasOwnProperty.call(shared, name) ? 'plain' : 'absent'
+        })
+      }
       for (const name of referenced) {
         const missing = envUndefined[name]
         if (!missing) continue

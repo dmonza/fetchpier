@@ -426,6 +426,8 @@
       "envWriteKeyMissing": "The script set secret \"{{name}}\", but it could not be saved: the workspace is locked.",
       "envWriteKeyMismatch": "The script set secret \"{{name}}\", but it could not be saved: this environment's local values use a previous workspace key.",
       "envWriteFailed": "The script changed \"{{name}}\", but the change could not be saved to this environment's local values.",
+      "localSecretOrphanedPlain": "Your local value for \"{{name}}\" is encrypted, but this environment no longer marks it secret, so it was not used and the shared value was sent. Enter a new local value if you need one.",
+      "localSecretOrphanedAbsent": "Your local value for \"{{name}}\" is encrypted, but this environment no longer has that variable as a secret, so it was not used and the variable had no value. Enter a new local value if you need one.",
       "dismiss": "Dismiss"
     },
     "empty": "Send a request to see the response",

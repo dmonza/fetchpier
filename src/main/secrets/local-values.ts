@@ -198,10 +198,12 @@ export async function loadMergedEnvironment(
   )
   const merged = secrets.mergeEnvironmentLayers({ variables: env.variables }, local, currentKeyId)
 
+  // Taken from the merge output, not re-derived from the shared map: ciphertext
+  // under a name plain or absent in shared is an orphan, never plain (ISS-0138).
   const localPlainOverlay: Record<string, string> = {}
-  for (const [name, value] of Object.entries(local.variables)) {
-    if (secrets.classifyLocalWrite(name, env.variables) === 'plain') {
-      localPlainOverlay[name] = value
+  for (const name of [...merged.overrides, ...merged.localOnly]) {
+    if (Object.prototype.hasOwnProperty.call(merged.variables, name)) {
+      localPlainOverlay[name] = merged.variables[name]
     }
   }
 
@@ -493,7 +495,9 @@ export async function getLocalView(
       invalid,
       divergent,
       // Never expose secret plaintext: mask for secret-named, raw for plain/local-only.
-      ...(hasLocalEntry
+      // Ciphertext under a name the shared layer no longer marks secret (ISS-0138)
+      // is an orphan with no display: the cell starts empty, typing replaces it.
+      ...(hasLocalEntry && !merged.secrecyOrphans.includes(name)
         ? { localDisplay: isSharedSecret ? SECRET_MASK : local.variables[name] }
         : {})
     })

@@ -120,7 +120,7 @@ describe('createVariableSession — undefined {{$env.*}} advisory (CLI hardening
   it('lists each undefined reference of a composed value once', async () => {
     await writeEnv({ token: '{{$env.A}}-{{$env.B}}-{{$env.A}}' })
     const warnings = (await (await session()).prepare(uses('token'))).warnings
-    expect(warnings.map((w) => w.envName)).toEqual(['A', 'B'])
+    expect(warnings.map((w) => ('envName' in w ? w.envName : w.code))).toEqual(['A', 'B'])
   })
 })
 
@@ -247,6 +247,71 @@ describe('createVariableSession — secrets', () => {
       variables: { token: await encryptValue(old, 'token', 'old') }
     })
     expect((await session()).orphans).toEqual(['token'])
+  })
+})
+
+// ISS-0138: a teammate made `token` plain (or deleted it) and the change was
+// pulled; this machine's local layer still holds the old ciphertext.
+describe('createVariableSession — encrypted local value under a non-secret name', () => {
+  const bearer = (): HttpRequest => ({
+    method: 'GET',
+    url: 'https://x/',
+    headers: { Authorization: 'Bearer {{token}}' }
+  })
+  const withLocalCiphertext = async (): Promise<void> => {
+    await withManifest()
+    await writeLocalValues(ws, 'dev', {
+      version: 1,
+      keyId: deriveKeyId(key),
+      variables: { token: await encryptValue(key, 'token', 'my-local-secret') }
+    })
+  }
+  const sentValues = (vars: Record<string, string> | undefined): string[] =>
+    Object.values(vars ?? {})
+
+  it('shared plain: the send uses the shared value and warns, never the ciphertext', async () => {
+    await writeEnv({ token: 'team-plain' })
+    await withLocalCiphertext()
+    const s = await session()
+    expect(s.secrecyOrphans).toEqual(['token'])
+    const prepared = await s.prepare(bearer())
+    expect(prepared.request.variables?.token).toBe('team-plain')
+    expect(sentValues(prepared.request.variables).some((v) => v.startsWith('enc:'))).toBe(false)
+    expect(prepared.masker).toBeUndefined()
+    expect(prepared.warnings).toEqual([
+      { code: 'LOCAL_SECRET_ORPHANED', name: 'token', shared: 'plain' }
+    ])
+  })
+
+  it('absent from shared: the name has no value and warns, never the ciphertext', async () => {
+    await writeEnv({ other: 'x' })
+    await withLocalCiphertext()
+    const prepared = await (await session()).prepare(bearer())
+    expect(prepared.request.variables?.token).toBeUndefined()
+    expect(sentValues(prepared.request.variables).some((v) => v.startsWith('enc:'))).toBe(false)
+    expect(prepared.warnings).toEqual([
+      { code: 'LOCAL_SECRET_ORPHANED', name: 'token', shared: 'absent' }
+    ])
+  })
+
+  it('stays silent for a send that does not use the name', async () => {
+    await writeEnv({ token: 'team-plain', other: 'x' })
+    await withLocalCiphertext()
+    const prepared = await (await session()).prepare(get('https://x/{{other}}'))
+    expect(prepared.warnings).toEqual([])
+  })
+
+  it('no advisory once an override or a script write supplies the value', async () => {
+    await writeEnv({ token: 'team-plain' })
+    await withLocalCiphertext()
+    const overridden = await (await session({ overrides: { token: 'cli' } })).prepare(bearer())
+    expect(overridden.request.variables?.token).toBe('cli')
+    expect(overridden.warnings).toEqual([])
+    const s = await session()
+    await s.apply({ set: { token: 'from-script' }, removed: [] })
+    const written = await s.prepare(bearer())
+    expect(written.request.variables?.token).toBe('from-script')
+    expect(written.warnings).toEqual([])
   })
 })
 

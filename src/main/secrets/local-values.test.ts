@@ -153,6 +153,22 @@ describe('loadMergedEnvironment', () => {
     expect(merged.variables.baseUrl).toBe('http://localhost:3000')
     expect(localPlainOverlay).toEqual({ baseUrl: 'http://localhost:3000' })
   })
+
+  it('never overlays ciphertext under a name plain or absent in shared (ISS-0138)', async () => {
+    await service.setupKey(ws)
+    const keyId = (await workspace.openWorkspace(ws).secrets.readManifest())!.encryption.keyId
+    await writeConfig('dev', { variables: { apiToken: 'team-plain' } })
+    await secrets.writeLocalValues(ws, 'dev', {
+      version: 1,
+      keyId,
+      variables: { apiToken: 'enc:v1:LOCALCIPHER', gone: 'enc:v1:GONECIPHER', debug: 'on' }
+    })
+
+    const { merged, localPlainOverlay } = await local.loadMergedEnvironment(ws, 'dev')
+    expect(localPlainOverlay).toEqual({ debug: 'on' })
+    expect(merged.variables.apiToken).toBe('team-plain')
+    expect(merged.secrecyOrphans.sort()).toEqual(['apiToken', 'gone'])
+  })
 })
 
 // ── Lazy re-wrap & orphans (CA-06, CA-07) ─────────────────────────────────────
@@ -322,6 +338,31 @@ describe('getLocalView', () => {
     const view = await local.getLocalView(ws, 'dev')
     const row = view.rows.find((r) => r.name === 'debugFlag')
     expect(row).toMatchObject({ sharedKind: 'absent', localOnly: true, localDisplay: 'true' })
+  })
+
+  // ISS-0138: the shared layer made `apiToken` plain / removed `gone` (pulled
+  // from a teammate); the local layer still holds their ciphertext.
+  it('shows ciphertext under a name no longer secret as an orphan, never the value', async () => {
+    await service.setupKey(ws)
+    const keyId = (await workspace.openWorkspace(ws).secrets.readManifest())!.encryption.keyId
+    await writeConfig('dev', { variables: { apiToken: 'team-plain' } })
+    await secrets.writeLocalValues(ws, 'dev', {
+      version: 1,
+      keyId,
+      variables: { apiToken: 'enc:v1:LOCALCIPHER', gone: 'enc:v1:GONECIPHER' }
+    })
+
+    const view = await local.getLocalView(ws, 'dev')
+    const plainRow = view.rows.find((r) => r.name === 'apiToken')
+    const goneRow = view.rows.find((r) => r.name === 'gone')
+    expect(plainRow).toMatchObject({ sharedKind: 'plain', orphan: true, hasLocalOverride: false })
+    expect(goneRow).toMatchObject({ sharedKind: 'absent', orphan: true, hasLocalOverride: false })
+    expect(plainRow?.localDisplay).toBeUndefined()
+    expect(goneRow?.localDisplay).toBeUndefined()
+    expect(JSON.stringify(view)).not.toContain('enc:')
+    // Normalize leaves the file alone (owner decision: no repair, no drop).
+    expect(await readValuesRaw('dev')).toContain('enc:v1:LOCALCIPHER')
+    expect(await readValuesRaw('dev')).toContain('enc:v1:GONECIPHER')
   })
 })
 
