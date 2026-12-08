@@ -2,66 +2,14 @@ import type { MultipartPart } from '../types'
 
 /**
  * Pure formatting helpers shared by the multipart encoder (in core) and the
- * `.http` serializer's wire-preview renderer. Moving the RFC 5987 / RFC 6266
- * logic here guarantees the on-disk preview and the actual wire output are
- * byte-identical for the same parts list.
+ * `.http` serializer's wire-preview renderer, so the on-disk preview and the
+ * actual wire output are byte-identical for the same parts list.
  *
  * Lives under `src/shared/lib/` because both the renderer-facing serializer
  * (which sees no Node) and the core encoder (which reads files in Node) need
  * the same string formatting. Keep this file pure-string: no `Buffer`, no
  * filesystem, no environment.
  */
-
-/** RFC 5987 attr-char set — every other byte must be percent-encoded. */
-const ATTR_CHAR = /[A-Za-z0-9!#$&+\-.^_`|~]/
-
-/**
- * Percent-encode a UTF-8 string per RFC 5987 attr-char rules. Used for the
- * `filename*=UTF-8''<value>` parameter when the wire-filename contains
- * non-ASCII characters or characters outside the attr-char set.
- */
-export function percentEncodeRfc5987(input: string): string {
-  // Use TextEncoder to avoid pulling in a Node Buffer in renderer code.
-  const bytes = new TextEncoder().encode(input)
-  let out = ''
-  for (const b of bytes) {
-    if (b < 128 && ATTR_CHAR.test(String.fromCharCode(b))) {
-      out += String.fromCharCode(b)
-    } else {
-      out += `%${b.toString(16).toUpperCase().padStart(2, '0')}`
-    }
-  }
-  return out
-}
-
-/**
- * Deterministic ASCII transliteration: every non-ASCII code point becomes `?`.
- * Used to produce the RFC 6266 `filename=` ASCII fallback alongside
- * `filename*=UTF-8''…` for non-ASCII wire-filenames.
- */
-export function asciiTransliterate(input: string): string {
-  let out = ''
-  for (const ch of input) {
-    const cp = ch.codePointAt(0)!
-    out += cp < 128 ? ch : '?'
-  }
-  return out
-}
-
-/**
- * Decide whether a wire-filename can be expressed as a plain
- * `filename="..."` parameter or whether it requires the
- * `filename*=UTF-8''…` RFC 5987 form. A plain form is acceptable only when
- * the value is pure US-ASCII and contains none of `"`, `\`, CR, LF, `%`.
- */
-export function isAsciiSafeFilename(input: string): boolean {
-  for (const ch of input) {
-    const cp = ch.codePointAt(0)!
-    if (cp > 127) return false
-    if (ch === '"' || ch === '\\' || ch === '\r' || ch === '\n' || ch === '%') return false
-  }
-  return true
-}
 
 /**
  * Backslash-escape `"` and `\` in a quoted-string value (RFC 7230
@@ -73,9 +21,23 @@ export function escapeQuoted(input: string): string {
 }
 
 /**
+ * Quote a wire-filename for the `filename=` parameter of a multipart part
+ * (RFC 7578 §4.2): the name goes as is, in UTF-8 (non-ASCII included), the
+ * way the WHATWG form encoding sends it. `"` becomes `%22`, as there, so a
+ * receiver that does not unescape quoted-strings still sees the whole value;
+ * `\` is backslash-escaped, the quoted-string rule every receiver that does
+ * unescape applies (a raw one would be dropped, and a trailing one would
+ * escape the closing quote). CR/LF are rejected by the caller.
+ */
+function quoteFilename(input: string): string {
+  return input.replace(/\\/g, '\\\\').replace(/"/g, '%22')
+}
+
+/**
  * Build the `Content-Disposition` header value for one part. Always emits
- * `form-data; name="..."`; for file parts also emits `filename` and (when
- * the wire-filename is non-ASCII or contains unsafe chars) `filename*=UTF-8''…`.
+ * `form-data; name="..."`; for file parts also emits one
+ * `filename="<UTF-8 name>"`. Never `filename*`: RFC 7578 §4.2 says it MUST
+ * NOT be used in multipart/form-data.
  *
  * Throws if the part name or filename contains CR/LF (which is invalid on
  * a header line). Callers in the encoder treat the throw as
@@ -90,12 +52,7 @@ export function encodeContentDisposition(part: MultipartPart, wireFilename?: str
     if (wireFilename.includes('\r') || wireFilename.includes('\n')) {
       throw new Error(`Multipart filename contains CR or LF: ${JSON.stringify(wireFilename)}`)
     }
-    if (isAsciiSafeFilename(wireFilename)) {
-      header += `; filename="${escapeQuoted(wireFilename)}"`
-    } else {
-      const fallback = escapeQuoted(asciiTransliterate(wireFilename))
-      header += `; filename="${fallback}"; filename*=UTF-8''${percentEncodeRfc5987(wireFilename)}`
-    }
+    header += `; filename="${quoteFilename(wireFilename)}"`
   }
   return header
 }

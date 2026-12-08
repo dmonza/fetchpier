@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { X509Certificate, generateKeyPairSync } from 'node:crypto'
 import { generateCACertificate } from 'mockttp'
 import { connectionFactsOf, keyInfoOf, observeConnection } from './connection-facts'
@@ -176,5 +178,122 @@ describe('observeConnection — what an origin keeps after another connection of
     const stored = connectionFactsOf(tlsSocket({ authorized: false, authorizationError: 'X' }))
     const next = observeConnection(stored, tlsSocket({ remoteAddress: '::1' }))
     expect(next).toEqual(connectionFactsOf(tlsSocket({ remoteAddress: '::1' })))
+  })
+})
+
+/** Real certificates, expired on purpose (`test/fixtures/tls/generate.sh`). */
+const fixture = (name: string): string =>
+  readFileSync(
+    fileURLToPath(new URL(`../../../../test/fixtures/tls/${name}`, import.meta.url)),
+    'utf8'
+  )
+
+describe('maskedErrors — what CERT_HAS_EXPIRED hides (ISS-0067)', () => {
+  const caPem = fixture('ca.pem')
+  const selfSignedPem = fixture('expired-self-signed.pem')
+  const der = (pem: string): Buffer => new X509Certificate(pem).raw
+  const expired = (pem: string, over: Record<string, unknown> = {}): Record<string, unknown> =>
+    tlsSocket({
+      authorized: false,
+      authorizationError: 'CERT_HAS_EXPIRED',
+      getPeerCertificate: () => ({ raw: der(pem) }),
+      ...over
+    })
+  const masked = (
+    socket: Record<string, unknown>,
+    context?: Parameters<typeof connectionFactsOf>[1]
+  ): string[] | undefined => connectionFactsOf(socket, context).tls?.maskedErrors
+
+  it.each([
+    [
+      'a self-signed leaf that is not a trust anchor',
+      selfSignedPem,
+      'localhost',
+      [caPem],
+      ['DEPTH_ZERO_SELF_SIGNED_CERT']
+    ],
+    [
+      'a self-signed leaf the connection trusts as a CA (PEM)',
+      selfSignedPem,
+      'localhost',
+      [caPem, selfSignedPem],
+      []
+    ],
+    [
+      'a self-signed leaf the connection trusts as a CA (DER)',
+      selfSignedPem,
+      'localhost',
+      [der(selfSignedPem)],
+      []
+    ],
+    [
+      'a self-signed leaf inside a PEM bundle',
+      selfSignedPem,
+      'localhost',
+      [Buffer.from(caPem + selfSignedPem)],
+      []
+    ],
+    [
+      'a CA-issued leaf naming the host',
+      fixture('expired-localhost.pem'),
+      'localhost',
+      [caPem],
+      []
+    ],
+    [
+      'a CA-issued leaf naming another host',
+      fixture('expired-other-host.pem'),
+      'localhost',
+      [caPem],
+      ['ERR_TLS_CERT_ALTNAME_INVALID']
+    ],
+    [
+      'a self-signed leaf naming another host',
+      selfSignedPem,
+      'other.example',
+      [],
+      ['DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID']
+    ],
+    [
+      'a leaf reached by IP address it does not name',
+      fixture('expired-localhost.pem'),
+      '[::1]',
+      [caPem],
+      ['ERR_TLS_CERT_ALTNAME_INVALID']
+    ]
+  ])('%s', (_label, pem, host, trustAnchors, expected) => {
+    expect(masked(expired(pem), { host, trustAnchors })).toEqual(expected)
+  })
+
+  it('checks the name the connection sent (SNI) before the origin host', () => {
+    const socket = expired(fixture('expired-localhost.pem'), { servername: 'other.example' })
+    expect(masked(socket, { host: 'localhost', trustAnchors: [caPem] })).toEqual([
+      'ERR_TLS_CERT_ALTNAME_INVALID'
+    ])
+  })
+
+  it('without explicit anchors, a self-signed leaf is checked against the default store', () => {
+    expect(masked(expired(selfSignedPem), { host: 'localhost' })).toEqual([
+      'DEPTH_ZERO_SELF_SIGNED_CERT'
+    ])
+  })
+
+  it('is not reported when the host is unknown: nothing proves the expiry is the only error', () => {
+    expect(masked(expired(selfSignedPem))).toBeUndefined()
+    expect(
+      masked(expired(fixture('expired-localhost.pem')), { trustAnchors: [caPem] })
+    ).toBeUndefined()
+  })
+
+  it.each([
+    ['an authorized connection', { authorized: true, authorizationError: null }],
+    ['another error code', { authorizationError: 'DEPTH_ZERO_SELF_SIGNED_CERT' }]
+  ])('is only computed for CERT_HAS_EXPIRED, not for %s', (_label, over) => {
+    expect(masked(expired(selfSignedPem, over), { host: 'localhost' })).toBeUndefined()
+  })
+
+  it('reaches the stored facts through observeConnection', () => {
+    const facts = observeConnection(undefined, expired(selfSignedPem), { host: 'localhost' })
+    expect(facts.tls?.maskedErrors).toEqual(['DEPTH_ZERO_SELF_SIGNED_CERT'])
   })
 })

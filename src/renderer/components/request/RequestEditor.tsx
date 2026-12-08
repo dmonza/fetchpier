@@ -23,12 +23,13 @@ const ScriptsEditor = lazy(() =>
 )
 import { VariableHighlightInput } from '../ui/VariableHighlightInput'
 import { SaveRequestDialog } from './SaveRequestDialog'
+import { serializeRequest } from '@shared/lib/http-serializer'
 import {
-  serializeRequest,
-  splitUrlAndParams,
-  computeFullUrl,
-  computeEditableUrl
-} from '@shared/lib/http-serializer'
+  editUrlBarDraft,
+  seedUrlBarDraft,
+  urlBarText,
+  type UrlBarDraft
+} from '../../lib/url-bar-draft'
 import { hashString } from '@shared/lib/hash'
 import { authEcho, isAuthQueryParam } from '@shared/lib/auth-echo'
 import { implicitDefaultHeaderEntries } from './implicit-headers'
@@ -181,9 +182,10 @@ function RequestEditorInner(): React.JSX.Element {
     }
   }, [])
 
-  // URL bar editing state — track raw input while focused to avoid cursor jumping
-  const [isEditingUrl, setIsEditingUrl] = useState(false)
-  const [rawUrlInput, setRawUrlInput] = useState('')
+  // URL bar editing state — the typed text while focused (no caret jumping), null
+  // when not editing. It applies only while the request is the one it belongs to,
+  // so a reload or tab switch under a focused bar shows the new URL (ISS-0182).
+  const [urlDraft, setUrlDraft] = useState<UrlBarDraft | null>(null)
 
   // Track which tabs have already been loaded from their file
   const loadedTabsRef = useRef<Set<string>>(new Set())
@@ -551,8 +553,7 @@ function RequestEditorInner(): React.JSX.Element {
     }
     const onFocusUrl = (): void => {
       const { url, params } = requestRef.current
-      setRawUrlInput(computeEditableUrl(url, params))
-      setIsEditingUrl(true)
+      setUrlDraft(seedUrlBarDraft(url, params))
       urlInputRef.current?.focus()
       urlInputRef.current?.select()
     }
@@ -705,20 +706,20 @@ function RequestEditorInner(): React.JSX.Element {
             computeEditableUrl escapes what the split reads as syntax (ISS-0052). */}
         <VariableHighlightInput
           ref={urlInputRef}
-          value={isEditingUrl ? rawUrlInput : computeFullUrl(request.url, request.params)}
+          value={urlBarText(urlDraft, request.url, request.params)}
           onFocus={() => {
             if (isReadOnly) return
-            setRawUrlInput(computeEditableUrl(request.url, request.params))
-            setIsEditingUrl(true)
+            setUrlDraft(seedUrlBarDraft(request.url, request.params))
           }}
           onChange={(e) => {
             if (isReadOnly) return
-            const raw = e.target.value
-            setRawUrlInput(raw)
-            const { baseUrl, params } = splitUrlAndParams(raw)
-            handleChange({ url: baseUrl, params })
+            // The request takes the draft's own url/params objects, which is what
+            // keeps the draft applying (see urlBarText).
+            const draft = editUrlBarDraft(e.target.value)
+            setUrlDraft(draft)
+            handleChange({ url: draft.url, params: draft.params })
           }}
-          onBlur={() => setIsEditingUrl(false)}
+          onBlur={() => setUrlDraft(null)}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' || isReadOnly) return
             if (activeTab?.inFlightExecutionId) handleCancel()

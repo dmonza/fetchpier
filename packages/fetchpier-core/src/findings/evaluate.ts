@@ -133,7 +133,13 @@ const RULES: Readonly<Record<string, Rule>> = {
       const tls = c.tls!
       if (c.verifySsl || tls.authorized) return []
       // Superseded by `tls.certificate-expired` when the expiry is the only error.
-      if (isExpired(c) && tls.authorizationError === 'CERT_HAS_EXPIRED') return []
+      // The runtime reports CERT_HAS_EXPIRED for every expired leaf, so "only"
+      // needs proof: the masked-error checks ran and found nothing. The finding
+      // then names the first hidden error, not the superseded one.
+      if (isExpired(c) && tls.authorizationError === 'CERT_HAS_EXPIRED') {
+        if (tls.maskedErrors?.length === 0) return []
+        return [{ error: tls.maskedErrors?.[0] ?? tls.authorizationError }]
+      }
       return [{ error: tls.authorizationError ?? 'UNKNOWN' }]
     }
   },

@@ -3,6 +3,7 @@
 // one (the passive-findings zero-egress invariant).
 
 import { X509Certificate, type KeyObject } from 'node:crypto'
+import tls from 'node:tls'
 
 /** The leaf certificate's validity and key, as presented on the connection. */
 export interface CertificateFacts {
@@ -26,6 +27,20 @@ export interface TlsFacts {
   authorized: boolean
   /** The authorization error code (`DEPTH_ZERO_SELF_SIGNED_CERT`, `CERT_HAS_EXPIRED`, …). */
   authorizationError?: string
+  /**
+   * Only when the runtime reported `CERT_HAS_EXPIRED`. The runtime reports a single
+   * verification code: the validity check runs after chain building and
+   * overwrites its error, and the hostname check is skipped whenever there is an
+   * error. So for an expired leaf the other failures are hidden. These are the
+   * codes of the two the leaf alone can show, in the runtime's order:
+   * `DEPTH_ZERO_SELF_SIGNED_CERT` (self-signed and not one of the connection's
+   * trust anchors) and the hostname check's code (`ERR_TLS_CERT_ALTNAME_INVALID`).
+   * `[]` = both checked, neither failed. Absent = not checked (another code, the
+   * host unknown, or a check that could not run), which proves nothing.
+   * An expired leaf whose issuer the connection does not trust is not detected:
+   * the chain is not re-verified.
+   */
+  maskedErrors?: string[]
   certificate: CertificateFacts
 }
 
@@ -65,8 +80,20 @@ export function keyInfoOf(key: KeyObject): { keyType: string; bits?: number } {
   return { keyType }
 }
 
+/** What the transport knows about a connection that the socket may not say. */
+export interface ConnectionContext {
+  /** The host the connection was opened for (the origin's hostname). */
+  host?: string
+  /**
+   * The CA certificates (PEM, possibly bundles, or DER) the connection was given;
+   * absent when it used the runtime's default store.
+   */
+  trustAnchors?: readonly (Buffer | string)[]
+}
+
 interface TlsSocketLike {
   remoteAddress?: unknown
+  servername?: unknown
   authorized?: unknown
   authorizationError?: unknown
   getProtocol?: () => unknown
@@ -86,7 +113,58 @@ function authorizationCode(value: unknown): string | undefined {
   return undefined
 }
 
-function readTls(socket: TlsSocketLike): TlsFacts | undefined {
+const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+?)-----END CERTIFICATE-----/g
+
+/** DER encodings of every certificate in a CA entry (a PEM bundle, or DER). */
+function derCertificates(entry: Buffer | string): Buffer[] {
+  const text = typeof entry === 'string' ? entry : entry.toString('latin1')
+  const blocks = [...text.matchAll(PEM_CERTIFICATE)].map((m) =>
+    Buffer.from(m[1].replace(/\s+/g, ''), 'base64')
+  )
+  if (blocks.length > 0) return blocks
+  return typeof entry === 'string' ? [] : [entry]
+}
+
+/** The store a connection given no `ca` trusts (bundled roots, extra and system CAs). */
+function defaultTrustAnchors(): readonly string[] {
+  const read = (tls as { getCACertificates?: (type?: string) => string[] }).getCACertificates
+  return typeof read === 'function' ? read('default') : tls.rootCertificates
+}
+
+function isTrustAnchor(leaf: Buffer, anchors: readonly (Buffer | string)[]): boolean {
+  return anchors.some((entry) => derCertificates(entry).some((der) => der.equals(leaf)))
+}
+
+/** Hostnames in URLs keep IPv6 brackets; the identity check wants the bare address. */
+const bareHost = (host: string): string =>
+  host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+
+/** See {@link TlsFacts.maskedErrors}. Undefined when the host is unknown. */
+function maskedErrorsOf(
+  x509: X509Certificate,
+  socket: TlsSocketLike,
+  context: ConnectionContext
+): string[] | undefined {
+  // The name the runtime itself checks: the one sent as SNI, else the host.
+  const sni = typeof socket.servername === 'string' ? socket.servername : ''
+  const host = sni || bareHost(context.host ?? '')
+  if (!host) return undefined
+  const errors: string[] = []
+  // Names and signature only: `checkIssued` would also demand `keyCertSign`,
+  // which a self-signed server leaf usually lacks.
+  const selfSigned = x509.issuer === x509.subject && x509.verify(x509.publicKey)
+  if (selfSigned && !isTrustAnchor(x509.raw, context.trustAnchors ?? defaultTrustAnchors())) {
+    errors.push('DEPTH_ZERO_SELF_SIGNED_CERT')
+  }
+  const identity = tls.checkServerIdentity(
+    host,
+    x509.toLegacyObject() as unknown as tls.PeerCertificate
+  )
+  if (identity) errors.push(authorizationCode(identity) ?? 'ERR_TLS_CERT_ALTNAME_INVALID')
+  return errors
+}
+
+function readTls(socket: TlsSocketLike, context: ConnectionContext): TlsFacts | undefined {
   const protocol = socket.getProtocol?.()
   if (typeof protocol !== 'string' || !protocol) return undefined
 
@@ -109,11 +187,20 @@ function readTls(socket: TlsSocketLike): TlsFacts | undefined {
 
   const authorized = socket.authorized === true
   const error = authorized ? undefined : authorizationCode(socket.authorizationError)
+  let masked: string[] | undefined
+  if (error === 'CERT_HAS_EXPIRED') {
+    try {
+      masked = maskedErrorsOf(x509, socket, context)
+    } catch {
+      // A check that cannot run proves nothing: leave it unreported.
+    }
+  }
   return {
     protocol,
     cipher,
     authorized,
     ...(error ? { authorizationError: error } : {}),
+    ...(masked ? { maskedErrors: masked } : {}),
     certificate: { validTo, ...keyInfoOf(x509.publicKey) }
   }
 }
@@ -123,7 +210,10 @@ function readTls(socket: TlsSocketLike): TlsFacts | undefined {
  * read is simply not reported (a socket that went away, a certificate the runtime
  * cannot parse), which the evaluation turns into "not available".
  */
-export function connectionFactsOf(socket: unknown): ConnectionFacts {
+export function connectionFactsOf(
+  socket: unknown,
+  context: ConnectionContext = {}
+): ConnectionFacts {
   if (!socket || typeof socket !== 'object') return {}
   const s = socket as TlsSocketLike
   const facts: ConnectionFacts = {}
@@ -135,8 +225,8 @@ export function connectionFactsOf(socket: unknown): ConnectionFacts {
   }
   if (typeof s.getProtocol === 'function') {
     try {
-      const tls = readTls(s)
-      if (tls) facts.tls = tls
+      const tlsFacts = readTls(s, context)
+      if (tlsFacts) facts.tls = tlsFacts
     } catch {
       // Unreadable TLS facts are reported as unavailable, never guessed.
     }
@@ -167,9 +257,10 @@ function sessionReused(socket: unknown): boolean {
  */
 export function observeConnection(
   previous: ConnectionFacts | undefined,
-  socket: unknown
+  socket: unknown,
+  context: ConnectionContext = {}
 ): ConnectionFacts {
-  const facts = connectionFactsOf(socket)
+  const facts = connectionFactsOf(socket, context)
   if (facts.tls || !previous?.tls || !sessionReused(socket)) return facts
   return { ...facts, tls: previous.tls }
 }

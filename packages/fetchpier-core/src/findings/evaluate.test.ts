@@ -153,30 +153,48 @@ describe('tls (CA-03, CA-07..CA-10)', () => {
     })
   })
 
+  // The runtime reports CERT_HAS_EXPIRED for every expired leaf, whatever else is
+  // wrong with it; `maskedErrors` is what connection observation found hidden.
+  const expiredTls = (maskedErrors?: string[]) => ({
+    ...clean().tls!,
+    authorized: false,
+    authorizationError: 'CERT_HAS_EXPIRED',
+    ...(maskedErrors ? { maskedErrors } : {}),
+    certificate: { ...clean().tls!.certificate, validTo: new Date(NOW.getTime() - 2.5 * DAY) }
+  })
+
   it('an expired certificate whose only error is the expiry supersedes untrusted-certificate', () => {
-    const tls = {
-      ...clean().tls!,
-      authorized: false,
-      authorizationError: 'CERT_HAS_EXPIRED',
-      certificate: { ...clean().tls!.certificate, validTo: new Date(NOW.getTime() - 2.5 * DAY) }
-    }
-    const r = run(clean({ verifySsl: false, tls }))
+    const r = run(clean({ verifySsl: false, tls: expiredTls([]) }))
     expect(ids(r.items)).toEqual(['tls.certificate-expired', 'tls.verification-disabled'])
     expect(one(r.items, 'tls.certificate-expired')?.evidence).toEqual({ daysAgo: '3' })
   })
 
-  it('an expired, self-signed certificate reports both', () => {
-    const tls = {
-      ...clean().tls!,
-      authorized: false,
-      authorizationError: 'DEPTH_ZERO_SELF_SIGNED_CERT',
-      certificate: { ...clean().tls!.certificate, validTo: new Date(NOW.getTime() - DAY) }
-    }
-    expect(ids(run(clean({ verifySsl: false, tls })).items)).toEqual([
+  it.each([
+    ['self-signed', ['DEPTH_ZERO_SELF_SIGNED_CERT'], 'DEPTH_ZERO_SELF_SIGNED_CERT'],
+    ['for another host', ['ERR_TLS_CERT_ALTNAME_INVALID'], 'ERR_TLS_CERT_ALTNAME_INVALID'],
+    [
+      'self-signed and for another host',
+      ['DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID'],
+      'DEPTH_ZERO_SELF_SIGNED_CERT'
+    ],
+    ['not checked (nothing proves the expiry is the only error)', undefined, 'CERT_HAS_EXPIRED']
+  ])('an expired certificate %s reports both, naming the hidden error', (_l, masked, error) => {
+    const r = run(clean({ verifySsl: false, tls: expiredTls(masked) }))
+    expect(ids(r.items)).toEqual([
       'tls.certificate-expired',
       'tls.untrusted-certificate',
       'tls.verification-disabled'
     ])
+    expect(one(r.items, 'tls.untrusted-certificate')?.evidence).toEqual({ error })
+  })
+
+  it('CERT_HAS_EXPIRED on a certificate the evaluation clock still finds valid is untrusted', () => {
+    const tls = { ...expiredTls([]), certificate: clean().tls!.certificate }
+    const r = run(clean({ verifySsl: false, tls }))
+    expect(one(r.items, 'tls.untrusted-certificate')?.evidence).toEqual({
+      error: 'CERT_HAS_EXPIRED'
+    })
+    expect(ids(r.items)).not.toContain('tls.certificate-expired')
   })
 
   it.each([

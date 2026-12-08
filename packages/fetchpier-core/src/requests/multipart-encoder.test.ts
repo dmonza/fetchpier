@@ -3,7 +3,6 @@ import { promises as fs, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MultipartFilePart, MultipartPart, MultipartTextPart } from '@shared/types'
-import { asciiTransliterate, percentEncodeRfc5987 } from '@shared/lib/multipart-format'
 import { encodeContentDisposition, encodeMultipart, generateBoundary } from './multipart-encoder'
 import { stageBinary } from './binary-store'
 
@@ -72,35 +71,6 @@ describe('multipart-encoder', () => {
     })
   })
 
-  describe('percentEncodeRfc5987', () => {
-    it('leaves attr-char bytes unchanged', () => {
-      expect(percentEncodeRfc5987('abcXYZ012')).toBe('abcXYZ012')
-      expect(percentEncodeRfc5987('!#$&+-.^_`|~')).toBe('!#$&+-.^_`|~')
-    })
-
-    it('percent-encodes spaces and punctuation outside attr-char', () => {
-      // Space is not in attr-char.
-      expect(percentEncodeRfc5987('a b')).toBe('a%20b')
-      expect(percentEncodeRfc5987('a*b')).toBe('a%2Ab')
-      expect(percentEncodeRfc5987('a/b')).toBe('a%2Fb')
-    })
-
-    it('percent-encodes non-ASCII via UTF-8 bytes', () => {
-      expect(percentEncodeRfc5987('café')).toBe('caf%C3%A9')
-      expect(percentEncodeRfc5987('日本')).toBe('%E6%97%A5%E6%9C%AC')
-    })
-  })
-
-  describe('asciiTransliterate', () => {
-    it('keeps ASCII characters', () => {
-      expect(asciiTransliterate('hello.jpg')).toBe('hello.jpg')
-    })
-    it('replaces non-ASCII with ?', () => {
-      expect(asciiTransliterate('café.jpg')).toBe('caf?.jpg')
-      expect(asciiTransliterate('日本.png')).toBe('??.png')
-    })
-  })
-
   describe('encodeContentDisposition', () => {
     it('emits form-data; name="..." for a text part', () => {
       const p = textPart('field1', 'value')
@@ -119,33 +89,27 @@ describe('multipart-encoder', () => {
       )
     })
 
-    it('emits both filename= and filename*=UTF-8 for non-ASCII wire-filename', async () => {
-      const p = await stagedFilePart(dir, 'photo', 'cafe-sunset.jpg', 'x')
-      const result = encodeContentDisposition(p, 'café-sunset.jpg')
-      expect(result).toContain(`filename="caf?-sunset.jpg"`)
-      expect(result).toContain(`filename*=UTF-8''caf%C3%A9-sunset.jpg`)
-    })
-
-    it('escapes filename= when it contains quote or backslash even if pure ASCII', () => {
-      // Filenames containing %, ", \, CR, LF, or non-ASCII trigger the
-      // RFC 5987 path. Bare quotes / backslashes therefore go through
-      // ASCII transliteration + escapeQuoted (the chars are ASCII so they
-      // survive transliteration, then get backslash-escaped).
+    // ISS-0066: RFC 7578 §4.2 forbids `filename*` in multipart/form-data; the
+    // file name goes as is, in UTF-8, in a single `filename=` parameter.
+    it.each([
+      ['a Latin name', 'informe-año.pdf', 'informe-año.pdf'],
+      ['a CJK name', '報告書.pdf', '報告書.pdf'],
+      ['an astral (emoji) name', '📄 notes.txt', '📄 notes.txt'],
+      ['a double quote, as %22', 'odd"name.jpg', 'odd%22name.jpg'],
+      ['a backslash, quoted-string escaped', 'a\\b.jpg', 'a\\\\b.jpg'],
+      ['a trailing backslash, kept off the closing quote', 'end\\', 'end\\\\'],
+      ['a percent sign, as is', '100%.txt', '100%.txt'],
+      ['non-ASCII and quotes together', 'año "final".pdf', 'año %22final%22.pdf']
+    ])('sends %s in one filename= parameter (ISS-0066)', (_label, wire, expected) => {
       const p: MultipartFilePart = {
         kind: 'file',
         id: 'f-x',
-        name: 'photo',
-        file: {
-          ref: 'a'.repeat(64) + '__x',
-          originalName: 'x',
-          sizeBytes: 0,
-          mimeType: 'image/jpeg'
-        }
+        name: 'doc',
+        file: { ref: 'a'.repeat(64) + '__x', originalName: 'x', sizeBytes: 0, mimeType: '' }
       }
-      const result = encodeContentDisposition(p, 'odd"name.jpg')
-      // The escaped fallback contains the backslash-escaped quote.
-      expect(result).toContain('filename="odd\\"name.jpg"')
-      expect(result).toContain(`filename*=UTF-8''odd%22name.jpg`)
+      expect(encodeContentDisposition(p, wire)).toBe(
+        `form-data; name="doc"; filename="${expected}"`
+      )
     })
 
     it('throws MULTIPART_INVALID_PART when the part name contains CR/LF', () => {
@@ -245,12 +209,19 @@ describe('multipart-encoder', () => {
       expect(body.toString('utf8')).toContain('Content-Type: application/octet-stream')
     })
 
-    it('emits filename*=UTF-8 for non-ASCII wire-filename (CA-09)', async () => {
-      const fp = await stagedFilePart(dir, 'photo', 'cafe.jpg', 'x', { filename: 'café.jpg' })
+    it('sends a non-ASCII wire-filename as UTF-8 bytes, without filename* (CA-09, ISS-0066)', async () => {
+      const fp = await stagedFilePart(dir, 'photo', 'cafe.jpg', 'x', { filename: 'café 報告.jpg' })
       const { body } = await encodeMultipart([fp], { workspacePath: dir })
-      const text = body.toString('utf8')
-      expect(text).toContain(`filename="caf?.jpg"`)
-      expect(text).toContain(`filename*=UTF-8''caf%C3%A9.jpg`)
+      expect(body.includes(Buffer.from('; filename="café 報告.jpg"\r\n', 'utf8'))).toBe(true)
+      expect(body.toString('utf8')).not.toContain('filename*')
+    })
+
+    it('sends a staged non-ASCII original name the same way when no override is set (ISS-0066)', async () => {
+      const fp = await stagedFilePart(dir, 'photo', 'informe-año.pdf', 'x')
+      const { body } = await encodeMultipart([fp], { workspacePath: dir })
+      expect(body.toString('utf8')).toContain(
+        'Content-Disposition: form-data; name="photo"; filename="informe-año.pdf"\r\n'
+      )
     })
 
     it('uses the overridden filename when set, else the staged original', async () => {

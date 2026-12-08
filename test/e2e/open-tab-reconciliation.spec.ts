@@ -16,7 +16,8 @@ import { launchApp, closeApp, type ElectronAppContext } from './helpers/electron
 // Catalog: FR-02 (folder move follows), FR-03 (folder delete closes), FR-04
 // (external edit reload, clean), FR-05 (external edit conflict, modified), FR-06
 // (external removal flag + deliberate re-persist), FR-08 (a file with no readable
-// request is never saved over; an external fix loads it). FR-01 (rename follows) lives in
+// request is never saved over; an external fix loads it), FR-09 (a reload while the URL
+// bar has focus shows the new URL; typing edits it, ISS-0182). FR-01 (rename follows) lives in
 // computed-dirty-guards.spec.ts next to the guard regressions.
 
 const REQUEST = 'get-httpbin'
@@ -212,5 +213,38 @@ test.describe('REQ open-tab-file-reconciliation — tabs follow their file', () 
     )
     await expect(url).toHaveValue(/\/anything/, { timeout: 10_000 })
     await expect(notice).toHaveCount(0)
+  })
+
+  test('FR-09: a clean tab reloaded while the URL bar has focus shows the new URL; typing edits it', async () => {
+    ctx = await launchApp({ fixture: 'default', autoOpen: true })
+    const page = ctx.window
+    const file = reqPath(ctx, `${REQUEST}.http`)
+
+    await openPermanent(page, REQUEST)
+    const url = page.getByPlaceholder('Enter URL...')
+    await expect(url).toHaveValue(/\/get/, { timeout: 10_000 })
+
+    // Focus the field without typing: the tab stays clean, so an external edit reloads it.
+    await url.click()
+    await expect(url).toBeFocused()
+
+    await fs.writeFile(
+      file,
+      '# @id 0952047a-c14d-4e5c-a080-56bc81642514\nGET {{baseUrl}}/anything\nAccept: application/json\n',
+      'utf-8'
+    )
+
+    // Still focused, the field shows the reloaded URL, not the text it held before.
+    await expect(url).toHaveValue('{{baseUrl}}/anything', { timeout: 10_000 })
+    await expect(url).toBeFocused()
+
+    // The next keystroke edits the reloaded URL instead of writing the old one back.
+    await url.press('End')
+    await url.pressSequentially('2')
+    await expect(url).toHaveValue('{{baseUrl}}/anything2')
+    await saveActiveTab(page)
+    await expect
+      .poll(() => fs.readFile(file, 'utf-8'), { timeout: 8_000 })
+      .toContain('GET {{baseUrl}}/anything2\n')
   })
 })

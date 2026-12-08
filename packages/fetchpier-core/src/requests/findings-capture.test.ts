@@ -5,6 +5,8 @@ import https from 'node:https'
 import net from 'node:net'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { generateCACertificate } from 'mockttp'
 import { sendRequestWithRaw } from './client'
 import { execute, type ExecuteOptions } from './execute'
@@ -417,6 +419,100 @@ describe('FIND-003 — an untrusted certificate with verification off', () => {
       error: 'DEPTH_ZERO_SELF_SIGNED_CERT'
     })
     expect(result.findings).toMatchObject({ tls: 'captured', finalOrigin: b.origin })
+  })
+
+  // The runtime reports CERT_HAS_EXPIRED for every expired leaf, hiding the rest
+  // (ISS-0067). Certificates expired on purpose: test/fixtures/tls/generate.sh.
+  describe('an expired certificate', () => {
+    const pem = (name: string): string =>
+      readFileSync(
+        fileURLToPath(new URL(`../../../../test/fixtures/tls/${name}`, import.meta.url)),
+        'utf8'
+      )
+    const identity = (name: string): Identity => ({
+      cert: pem(`${name}.pem`),
+      key: pem(`${name}.key`)
+    })
+    const testCa = pem('ca.pem')
+    let selfSigned: Server
+    let caIssued: Server
+    let otherHost: Server
+
+    beforeAll(async () => {
+      ;[selfSigned, caIssued, otherHost] = await Promise.all([
+        startHttps(identity('expired-self-signed')),
+        startHttps(identity('expired-localhost')),
+        startHttps(identity('expired-other-host'))
+      ])
+    })
+    afterAll(async () => {
+      await Promise.all([selfSigned.close(), caIssued.close(), otherHost.close()])
+    })
+
+    const send = async (url: string, ca: string[]): Promise<Finding[]> =>
+      evaluated(
+        (
+          await execute(
+            { method: 'GET', url, headers: {} },
+            executeOpts({ resolveTls: async () => ({ ca: ca.map((c) => Buffer.from(c)) }) })
+          )
+        ).findings
+      )
+    const tlsIds = (items: Finding[]): string[] =>
+      items
+        .map((f) => f.ruleId)
+        .filter((id) => id.startsWith('tls.') && id !== 'tls.verification-disabled')
+    const untrustedError = (items: Finding[]): string | undefined =>
+      items.find((f) => f.ruleId === 'tls.untrusted-certificate')?.evidence?.error
+
+    it.each([
+      [
+        'self-signed and not trusted: both, naming the self-signature',
+        () => selfSigned.origin,
+        () => [testCa],
+        'DEPTH_ZERO_SELF_SIGNED_CERT'
+      ],
+      [
+        'self-signed and trusted as a CA: only the expiry',
+        () => selfSigned.origin,
+        () => [pem('expired-self-signed.pem')],
+        undefined
+      ],
+      [
+        'issued by a trusted CA for the host: only the expiry',
+        () => caIssued.origin,
+        () => [testCa],
+        undefined
+      ],
+      [
+        'issued by a trusted CA for another host: both, naming the host mismatch',
+        () => otherHost.origin,
+        () => [testCa],
+        'ERR_TLS_CERT_ALTNAME_INVALID'
+      ],
+      [
+        'reached by an IP address it does not name: both',
+        () => caIssued.origin.replace('localhost', '127.0.0.1'),
+        () => [testCa],
+        'ERR_TLS_CERT_ALTNAME_INVALID'
+      ],
+      // Documented gap (owner decision): the chain is not re-verified, so an
+      // expired leaf from a CA the connection does not trust reads as expiry only.
+      [
+        'issued by an untrusted CA for the host: only the expiry (documented gap)',
+        () => caIssued.origin,
+        () => [],
+        undefined
+      ]
+    ])('%s', async (_label, origin, ca, error) => {
+      const items = await send(`${origin()}/`, ca())
+      expect(tlsIds(items)).toEqual(
+        error
+          ? ['tls.certificate-expired', 'tls.untrusted-certificate']
+          : ['tls.certificate-expired']
+      )
+      expect(untrustedError(items)).toBe(error)
+    })
   })
 })
 

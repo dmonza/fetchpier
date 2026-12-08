@@ -143,14 +143,16 @@ describe('serializeRequest — multipart-form body', () => {
     }
   })
 
-  it('emits filename*=UTF-8 in the preview for non-ASCII wire-filename', () => {
+  it('shows a non-ASCII wire-filename in the preview as the wire sends it: one UTF-8 filename= (ISS-0066)', () => {
     const fp = filePart('mp-0', 'photo', REF_B, 'sunset.jpg', 211_700, 'image/jpeg', {
-      filename: 'café.jpg'
+      filename: 'café "x".jpg'
     })
     const out = serializeRequest(state({ multipartParts: [fp] }))
     const preview = out.slice(out.indexOf('# @multipart-preview begin'))
-    expect(preview).toContain(`filename="caf?.jpg"`)
-    expect(preview).toContain(`filename*=UTF-8''caf%C3%A9.jpg`)
+    expect(preview).toContain(
+      'Content-Disposition: form-data; name="photo"; filename="café %22x%22.jpg"\n'
+    )
+    expect(preview).not.toContain('filename*')
   })
 
   it('CA-16: serialise → parse-by-splitting → serialise is byte-identical (idempotent save)', () => {

@@ -760,10 +760,17 @@ export async function sendRequestWithRaw(
   const connections = new Map<string, ConnectionFacts>()
   const viaByOrigin = new Map<string, 'direct' | 'proxy'>()
   const hops: Array<HopRecord & { responded: boolean }> = []
-  const observeFor = (origin: string): ((socket: unknown) => void) | undefined =>
-    observing
-      ? (socket) => connections.set(origin, observeConnection(connections.get(origin), socket))
-      : undefined
+  // The host and the CAs the connection was given let observation tell an
+  // expired certificate's other errors apart (`TlsFacts.maskedErrors`).
+  const observeFor = (
+    origin: string,
+    trustAnchors: Buffer[] | undefined
+  ): ((socket: unknown) => void) | undefined => {
+    if (!observing) return undefined
+    const context = { host: new URL(origin).hostname, trustAnchors }
+    return (socket) =>
+      connections.set(origin, observeConnection(connections.get(origin), socket, context))
+  }
   viaByOrigin.set(target.origin, usesProxy(proxy) ? 'proxy' : 'direct')
 
   const base = buildBaseDispatcher(
@@ -772,7 +779,7 @@ export async function sendRequestWithRaw(
     proxy,
     tls,
     onWarning,
-    observeFor(target.origin)
+    observeFor(target.origin, tls?.ca?.length ? tls.ca : undefined)
   )
 
   // Every other origin a redirect reaches gets its own dispatcher, decided from
@@ -796,7 +803,7 @@ export async function sendRequestWithRaw(
           hopProxy,
           hopTls,
           undefined,
-          observeFor(origin)
+          observeFor(origin, hopTls?.ca?.length ? hopTls.ca : undefined)
         )
       })()
       others.set(origin, pending)

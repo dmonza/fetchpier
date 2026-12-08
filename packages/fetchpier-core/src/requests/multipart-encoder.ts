@@ -16,9 +16,10 @@ import { resolveBinaryRef } from './binary-store'
  * so the desktop IPC handler and the CLI both produce byte-identical wire
  * output for the same request.
  *
- * Wire format follows RFC 7578 / RFC 2046. File parts use RFC 6266 §4.3 for
- * `Content-Disposition.filename` and RFC 5987 for the `filename*` parameter
- * when the wire-filename is not pure US-ASCII.
+ * Wire format follows RFC 7578 / RFC 2046. File parts carry the wire-filename
+ * in one `filename="…"` parameter, in UTF-8 as is (RFC 7578 §4.2, the WHATWG
+ * form encoding), with `"` sent as `%22`; never `filename*`, which RFC 7578
+ * §4.2 forbids in multipart/form-data.
  *
  * The boundary is generated per call from 256 bits of randomness (CSPRNG) and
  * is verified not to appear in any text part value or file part bytes; on
