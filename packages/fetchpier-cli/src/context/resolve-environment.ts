@@ -1,7 +1,11 @@
 import type { Environment } from '@shared/types'
 import { CliError } from '../errors'
 import { EXIT } from '../exit-codes'
-import { listEnvironmentsWithErrors } from './list-environments'
+import {
+  formatSharedFolders,
+  listEnvironmentsWithErrors,
+  SHARED_ID_ADVICE
+} from './list-environments'
 
 export interface ResolveEnvironmentInput {
   /** `--env` / `-e`. */
@@ -62,7 +66,11 @@ export async function resolveEnvironment(
     source = null
   }
 
-  const { environments: envs, unreadable } = await listEnvironmentsWithErrors(input.workspacePath)
+  const {
+    environments: envs,
+    unreadable,
+    duplicates
+  } = await listEnvironmentsWithErrors(input.workspacePath)
   const match = envs.find((e) => e.folder.toLowerCase() === name.toLowerCase())
   // The folder exists but its config.json cannot be read: say so (exit 4),
   // instead of reporting an environment the user can see as "not found".
@@ -80,6 +88,17 @@ export async function resolveEnvironment(
       `Available: ${availableList(envs)}.`,
       ...(source ? [] : [`Use --env <name> or set FETCHPIER_ENV.`])
     ])
+  }
+
+  // Another folder holds the same id (a folder copied by hand): the run reads the
+  // cookie jar and local values by id, which the core refuses for a shared id, so
+  // say which folders clash before anything runs (exit 4, like an unreadable one).
+  const shared = duplicates.find((d) => d.id === match.id)
+  if (shared) {
+    throw new CliError(
+      EXIT.WORKSPACE,
+      `Environments ${formatSharedFolders(shared.folders, "'")} share the same id; ${SHARED_ID_ADVICE}`
+    )
   }
 
   return { id: match.id, folder: match.folder, variables: match.variables ?? {} }

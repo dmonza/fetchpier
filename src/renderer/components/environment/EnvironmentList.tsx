@@ -76,15 +76,25 @@ type InlineEdit =
  * standing. The tokens are the contractual ones raised by the environments
  * domain; anything else falls back to a generic failure.
  */
-function errorKeyFor(err: unknown): { key: string; name?: string } {
+function errorKeyFor(err: unknown): { key: string; params?: Record<string, string> } {
   const msg = err instanceof Error ? err.message : String(err)
+  if (msg.includes('ENVIRONMENT_ID_DUPLICATE')) {
+    // The token carries `… folders "a", "b" and "c" share the id "x" …`: show the
+    // folder names (the part the user acts on) in the locale's own wording.
+    const list = /folders (.*) share the id/.exec(msg)?.[1] ?? ''
+    const folders = [...list.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join(', ')
+    return { key: 'environment.errors.idDuplicate', params: { folders } }
+  }
   if (msg.includes('ENVIRONMENT_NAME_EMPTY')) {
     return { key: 'environment.errors.nameEmpty' }
   }
   if (msg.includes('ENVIRONMENT_NAME_CONFLICT')) {
     // The token carries `… used by environment "<name>"`.
     const occupant = /environment "([^"]*)"/.exec(msg)?.[1]
-    return { key: 'environment.errors.folderConflict', name: occupant }
+    return {
+      key: 'environment.errors.folderConflict',
+      params: occupant === undefined ? undefined : { name: occupant }
+    }
   }
   if (msg.includes('ENVIRONMENT_NOT_FOUND')) {
     return { key: 'environment.errors.notFound' }
@@ -245,8 +255,8 @@ export function EnvironmentList({
     op()
       .then(onResolve)
       .catch((err: unknown) => {
-        const { key, name } = errorKeyFor(err)
-        onReject(name ? t(key, { name }) : t(key))
+        const { key, params } = errorKeyFor(err)
+        onReject(params ? t(key, params) : t(key))
       })
   }
 

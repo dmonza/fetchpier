@@ -71,6 +71,7 @@ import {
   readEnvFile,
   saveEnvironment,
   writeEnvFile,
+  type DuplicateEnvironmentId,
   type UnreadableEnvironment
 } from './environments'
 import {
@@ -113,7 +114,8 @@ export interface WorkspaceSettingsOps {
  * `folder` is its name in filesystem-safe form and is what addresses it on disk.
  * Every operation below that takes an `environmentId` resolves it through
  * {@link WorkspaceEnvironmentsOps.resolveFolder} first, and fails with
- * `ENVIRONMENT_NOT_FOUND` when no folder holds it. The two sync path helpers are
+ * `ENVIRONMENT_NOT_FOUND` when no folder holds it, or with `WORKSPACE_INVALID`
+ * (`ENVIRONMENT_ID_DUPLICATE: …`) when more than one does. The two sync path helpers are
  * the exception: they take a **folder name**, because a sync accessor cannot
  * resolve.
  */
@@ -130,8 +132,15 @@ export interface WorkspaceEnvironmentsOps {
   duplicate(sourceEnvironmentId: string, newName: string): Promise<Environment>
   /** Every environment with a readable config.json, each carrying its folder. */
   list(): Promise<Environment[]>
-  /** As `list`, also reporting folders whose `config.json` exists but cannot be read. */
-  listWithErrors(): Promise<{ environments: Environment[]; unreadable: UnreadableEnvironment[] }>
+  /**
+   * As `list`, also reporting folders whose `config.json` exists but cannot be read,
+   * and the ids more than one folder holds (every operation by such an id is refused).
+   */
+  listWithErrors(): Promise<{
+    environments: Environment[]
+    unreadable: UnreadableEnvironment[]
+    duplicates: DuplicateEnvironmentId[]
+  }>
   /** Folder names under `environments/` (lightweight; no config read). */
   listFolders(): Promise<string[]>
   /** Remove an environment's whole folder (incl. `.state/`). */

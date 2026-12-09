@@ -586,7 +586,8 @@
       "nameEmpty": "The name must contain at least one letter or digit.",
       "folderConflict": "The folder that name maps to is already used by \"{{name}}\". Pick a different name.",
       "notFound": "That environment no longer exists. The list has been reloaded.",
-      "operationFailed": "The operation failed."
+      "operationFailed": "The operation failed.",
+      "idDuplicate": "These environment folders share the same id: {{folders}}. Give each of them its own id in its config.json."
     },
     "contextMenu": {
       "rename": "Rename",

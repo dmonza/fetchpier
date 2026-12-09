@@ -29,6 +29,23 @@ describe('fp env', () => {
     expect(lines).toEqual(['default', 'staging'])
   })
 
+  it('list warns on stderr about folders that share an id, still printing both (ISS-0198)', async () => {
+    writeEnv(ws, 'dev')
+    writeEnv(ws, 'dev-copy', 'dev')
+    writeEnv(ws, 'prod')
+    let out = ''
+    let err = ''
+    await listCommand(
+      { workspace: ws },
+      { env: {}, cwd: '/', write: (s) => (out += s), writeErr: (s) => (err += s) }
+    )
+    expect(out.trim().split('\n').sort()).toEqual(['dev', 'dev-copy', 'prod'])
+    expect(err).toBe(
+      'Warning: environments "dev" and "dev-copy" share the same id; ' +
+        'give each of them its own id in its config.json\n'
+    )
+  })
+
   it('list prints the folder, never the opaque identifier (CA-17)', async () => {
     writeEnv(ws, 'default')
     writeEnv(ws, 'staging', '9f1c-4a2e-opaque')

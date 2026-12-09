@@ -11,6 +11,7 @@ import {
   readEnvFile,
   renameEnvironment,
   resolveEnvFolder,
+  saveEnvironment,
   writeEnvFile
 } from './environments'
 import { captureFromResponse, getMatchingCookies } from '../requests/cookie-jar'
@@ -281,14 +282,16 @@ describe('resolveEnvFolder (§6.10)', () => {
 })
 
 describe('resolveEnvFolder — bounded I/O on the send hot path (§11)', () => {
-  it('reads exactly one config.json when the id matches its folder (legacy fast path)', async () => {
+  // Every folder is read once so a second holder of the id is seen (ISS-0198): the
+  // bound is one config.json per environment folder, for a legacy id as well.
+  it('reads at most one config.json per environment for a legacy id named like its folder', async () => {
     const ws = newWorkspace()
     for (let i = 0; i < 40; i++) await seed(ws, `env-${i}`, { id: `env-${i}`, name: `env-${i}` })
     const readFile = vi.spyOn(fs, 'readFile')
 
-    await resolveEnvFolder(ws, 'env-39')
+    expect(await resolveEnvFolder(ws, 'env-39')).toBe('env-39')
 
-    expect(readFile).toHaveBeenCalledTimes(1)
+    expect(readFile.mock.calls.length).toBeLessThanOrEqual(40)
   })
 
   it('reads at most one config.json per environment when scanning for an opaque id', async () => {
@@ -298,7 +301,108 @@ describe('resolveEnvFolder — bounded I/O on the send hot path (§11)', () => {
 
     await resolveEnvFolder(ws, 'op4que-39')
 
-    expect(readFile.mock.calls.length).toBeLessThanOrEqual(41)
+    expect(readFile.mock.calls.length).toBeLessThanOrEqual(40)
+  })
+})
+
+// ── ISS-0198 — two folders sharing an id (a folder copied by hand) ──────────
+
+describe('environment folders sharing an id (ISS-0198)', () => {
+  const DUPLICATE = /^ENVIRONMENT_ID_DUPLICATE: .*"dev" and "dev-copy".*"dev"/
+
+  /** The issue's example: a legacy `dev` folder copied to `dev-copy` in the file manager. */
+  async function copiedLegacy(ws: string): Promise<void> {
+    await seed(ws, 'dev', { id: 'dev', name: 'dev', variables: { a: '1' } })
+    await seed(ws, 'dev-copy', { id: 'dev', name: 'dev-copy', variables: { a: '1' } })
+  }
+
+  it('lists both folders and reports the shared id with the folders that hold it', async () => {
+    const ws = newWorkspace()
+    await copiedLegacy(ws)
+    await seed(ws, 'prod', { id: 'p1', name: 'prod' })
+
+    const { environments, duplicates } = await listEnvironmentsWithErrors(ws)
+
+    expect(environments.map((e) => e.folder).sort()).toEqual(['dev', 'dev-copy', 'prod'])
+    expect(duplicates).toEqual([{ id: 'dev', folders: ['dev', 'dev-copy'] }])
+  })
+
+  it('reports no duplicates when every id is held once', async () => {
+    const ws = newWorkspace()
+    await seed(ws, 'dev', { id: 'd1', name: 'dev' })
+    await seed(ws, 'prod', { id: 'p1', name: 'prod' })
+    expect((await listEnvironmentsWithErrors(ws)).duplicates).toEqual([])
+  })
+
+  it('refuses a legacy id held by its own folder and by a copy, naming both folders', async () => {
+    const ws = newWorkspace()
+    await copiedLegacy(ws)
+    const err = await resolveEnvFolder(ws, 'dev').catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: 'WORKSPACE_INVALID' })
+    expect((err as Error).message).toMatch(DUPLICATE)
+  })
+
+  it('refuses an opaque id held by two folders', async () => {
+    const ws = newWorkspace()
+    const env = await createEnvironmentFile(ws, 'staging')
+    await seed(ws, 'staging-copy', { id: env.id, name: 'staging-copy' })
+    await expect(resolveEnvFolder(ws, env.id)).rejects.toThrow(
+      /^ENVIRONMENT_ID_DUPLICATE: .*"staging" and "staging-copy"/
+    )
+  })
+
+  it('refuses to save the copy on screen and leaves both config.json byte-identical', async () => {
+    const ws = newWorkspace()
+    await copiedLegacy(ws)
+    const before = [
+      await fs.readFile(configOf(ws, 'dev'), 'utf-8'),
+      await fs.readFile(configOf(ws, 'dev-copy'), 'utf-8')
+    ]
+
+    await expect(
+      saveEnvironment(ws, {
+        id: 'dev',
+        name: 'dev-copy',
+        folder: 'dev-copy',
+        variables: { a: 'edited-in-copy' }
+      })
+    ).rejects.toThrow(DUPLICATE)
+
+    expect(await fs.readFile(configOf(ws, 'dev'), 'utf-8')).toBe(before[0])
+    expect(await fs.readFile(configOf(ws, 'dev-copy'), 'utf-8')).toBe(before[1])
+  })
+
+  it('refuses rename, duplicate and delete by the shared id, touching no folder', async () => {
+    const ws = newWorkspace()
+    await copiedLegacy(ws)
+    await expect(renameEnvironment(ws, 'dev', 'qa')).rejects.toThrow(DUPLICATE)
+    await expect(duplicateEnvironment(ws, 'dev', 'qa')).rejects.toThrow(DUPLICATE)
+    await expect(deleteEnvironment(ws, 'dev')).rejects.toThrow(DUPLICATE)
+    expect(await folderExists(ws, 'dev')).toBe(true)
+    expect(await folderExists(ws, 'dev-copy')).toBe(true)
+    expect(await folderExists(ws, 'qa')).toBe(false)
+  })
+
+  it('refuses to write the cookie jar or the local values of the shared id', async () => {
+    const ws = newWorkspace()
+    await copiedLegacy(ws)
+    await expect(
+      writeLocalValues(ws, 'dev', { version: 1, variables: { a: 'local' } })
+    ).rejects.toThrow(DUPLICATE)
+    await expect(
+      captureFromResponse(ws, 'dev', 'https://api.example.com/', ['sid=1; Path=/'])
+    ).rejects.toThrow(DUPLICATE)
+    for (const folder of ['dev', 'dev-copy']) {
+      expect(await folderExists(ws, join(folder, '.state'))).toBe(false)
+    }
+  })
+
+  it('resolves again once one of the folders is given its own id', async () => {
+    const ws = newWorkspace()
+    await copiedLegacy(ws)
+    await seed(ws, 'dev-copy', { id: 'dev-copy', name: 'dev-copy' })
+    expect(await resolveEnvFolder(ws, 'dev')).toBe('dev')
+    expect((await listEnvironmentsWithErrors(ws)).duplicates).toEqual([])
   })
 })
 

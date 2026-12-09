@@ -524,6 +524,11 @@ describe('secrets service', () => {
     expect(await manifestKeyId()).toBe(setup.keyId)
     expect(await fs.readFile(devConfig(), 'utf-8')).toBe(before)
     expect((await listKeyEntries()).map((k) => k.keyId)).toEqual(keysBefore)
+    // While both folders hold the id, every operation by it refuses (ISS-0198).
+    await expect(service.revealValue(ws, 'dev', 'apiToken')).rejects.toThrow(
+      /^ENVIRONMENT_ID_DUPLICATE: .*"dev" and "dev-copy"/
+    )
+    await fs.rm(join(ws, 'environments', 'dev-copy'), { recursive: true })
     expect(await service.revealValue(ws, 'dev', 'apiToken')).toBe('PLAINTOKEN')
     expect(await localValues.revealLocalValue(ws, 'dev', 'apiToken')).toBe('LOCAL-TOKEN')
   })

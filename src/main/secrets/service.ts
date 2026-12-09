@@ -430,17 +430,6 @@ export async function rotateKey(workspacePath: string): Promise<SecretsRotateRes
   return withWorkspaceKeyLock(workspacePath, () => rotateKeyLocked(workspacePath))
 }
 
-/** Folders of every environment id listed more than once, keyed by the id. */
-function duplicateEnvironmentIds(
-  environments: ReadonlyArray<{ id: string; folder: string }>
-): Array<{ id: string; folders: string[] }> {
-  const byId = new Map<string, string[]>()
-  for (const env of environments) byId.set(env.id, [...(byId.get(env.id) ?? []), env.folder])
-  return [...byId.entries()]
-    .filter(([, folders]) => folders.length > 1)
-    .map(([id, folders]) => ({ id, folders: [...folders].sort() }))
-}
-
 /** A workspace-relative, forward-slash path for display. */
 function workspaceRelative(workspacePath: string, filePath: string): string {
   return relative(workspacePath, filePath).split(sep).join('/')
@@ -461,7 +450,7 @@ async function rotateKeyLocked(workspacePath: string): Promise<SecretsRotateResu
   // An environment whose `config.json` exists but cannot be read would keep its
   // secrets under the old key while the manifest moves on — unrecoverable once
   // the file is readable again. Refuse before building any write.
-  const { environments, unreadable } = await ws.environments.listWithErrors()
+  const { environments, unreadable, duplicates } = await ws.environments.listWithErrors()
   if (unreadable.length > 0) {
     const names = unreadable.map((u) => `"${u.folder}" (${u.file}: ${u.reason})`).join(', ')
     throw new CoreError(
@@ -473,8 +462,8 @@ async function rotateKeyLocked(workspacePath: string): Promise<SecretsRotateResu
   }
 
   // Two folders with the same id (a folder copied by hand) resolve to the same
-  // local file, and which config an id names is ambiguous. Refuse up front.
-  const duplicates = duplicateEnvironmentIds(environments)
+  // local file, and which config an id names is ambiguous. Refuse up front (the
+  // listing reports them; every other operation by such an id refuses on its own).
   if (duplicates.length > 0) {
     const names = duplicates
       .map((d) => `${d.folders.map((f) => `"${f}"`).join(' and ')} (id "${d.id}")`)

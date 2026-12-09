@@ -242,6 +242,30 @@ describe('EnvironmentList — search and sort (ENV-ROW-010, ENV-ROW-011)', () =>
     expect(container.textContent).toContain('environment.errors.folderConflict')
     expect(rowNames()).toEqual(['Dev QA'])
   })
+
+  it('names the folders that share an id when a rename is refused for it (ISS-0198)', async () => {
+    const onRename = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          'ENVIRONMENT_ID_DUPLICATE: the environment folders "dev", "dev-copy" and "dev-copy-2" ' +
+            'share the id "dev". Give each of them its own id in its config.json.'
+        )
+      )
+    render({ environments: MANY, onRename })
+
+    openMenu('Staging')
+    click(menuItem('environment.contextMenu.rename'))
+    typeInto(inlineInput()!, 'QA')
+    await act(async () => {
+      inlineInput()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+
+    expect(container.textContent).toContain(
+      'environment.errors.idDuplicate:{"folders":"dev, dev-copy, dev-copy-2"}'
+    )
+    expect(inlineInput()!.value).toBe('QA')
+  })
 })
 
 describe('EnvironmentList — inline rename (CA-05, §6.4)', () => {

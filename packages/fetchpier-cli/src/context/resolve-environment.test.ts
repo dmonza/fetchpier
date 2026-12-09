@@ -47,6 +47,27 @@ describe('resolveEnvironment', () => {
     })
   })
 
+  it('refuses (exit 4) an environment whose id another folder also holds, naming both (ISS-0198)', async () => {
+    writeEnv(ws, 'dev', { a: '1' })
+    writeEnvWithId(ws, 'dev-copy', 'dev', { a: '1' })
+    const err = await resolveEnvironment({ workspacePath: ws, flag: 'dev-copy', env: {} }).catch(
+      (e: unknown) => e
+    )
+    expect(err).toBeInstanceOf(CliError)
+    expect((err as CliError).exitCode).toBe(EXIT.WORKSPACE)
+    expect((err as CliError).message).toBe(
+      `Environments 'dev' and 'dev-copy' share the same id; give each of them its own id in its config.json`
+    )
+  })
+
+  it('still resolves an environment whose id no other folder holds when another id is shared', async () => {
+    writeEnv(ws, 'dev', {})
+    writeEnvWithId(ws, 'dev-copy', 'dev', {})
+    writeEnv(ws, 'prod', { a: '1' })
+    const resolved = await resolveEnvironment({ workspacePath: ws, flag: 'prod', env: {} })
+    expect(resolved).toEqual({ id: 'prod', folder: 'prod', variables: { a: '1' } })
+  })
+
   it('honors --env', async () => {
     writeEnv(ws, 'default', {})
     writeEnv(ws, 'staging', { baseUrl: 'https://staging' })

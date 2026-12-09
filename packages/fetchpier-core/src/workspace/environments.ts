@@ -291,35 +291,34 @@ export async function assertEnvironmentNameAvailable(
 /**
  * Resolve an opaque identifier to the folder that holds it (§6.10).
  *
- * The fast path covers every workspace created before the identity split (and
- * every legacy identifier, which is kept verbatim): if `environments/<id>/` holds
- * a config whose own `id` is `<id>`, that is the folder — one `readFile`, which is
- * what keeps the send hot path bounded (the cookie jar resolves twice per
- * request). Otherwise the directory is scanned.
+ * Every folder's `config.json` is read (in parallel, once each): a folder copied
+ * by hand carries the same `id` as its source, and stopping at the first holder —
+ * or at the folder named like the id — would send every operation on the copy to
+ * the other folder (ISS-0198). An id held by more than one folder is refused with
+ * {@link duplicateIdError}, naming them, so nothing is read from or written to a
+ * folder other than the one the user meant. The cost is one `readFile` per
+ * environment folder per resolve; there is no cache (the handle caches nothing).
  *
  * Never falls back to interpreting the identifier as a folder name: doing so
  * could address — or create — an unintended folder.
  */
 export async function resolveEnvFolder(workspacePath: string, envId: string): Promise<string> {
-  if (isSafeFolderSegment(envId)) {
-    try {
-      const direct = await readEnvFile(envConfigPath(workspacePath, envId))
-      if (direct.id === envId) return envId
-    } catch {
-      // No such folder, or it holds a different environment — fall through.
-    }
-  }
+  const folders = await readEnvFolderNames(workspacePath)
+  const holders = (
+    await Promise.all(
+      folders.map(async (folder) => {
+        try {
+          const env = await readEnvFile(envConfigPath(workspacePath, folder))
+          return env.id === envId ? folder : null
+        } catch {
+          return null // Skip folders without a readable config.json.
+        }
+      })
+    )
+  ).filter((folder): folder is string => folder !== null)
 
-  for (const folder of await readEnvFolderNames(workspacePath)) {
-    if (folder === envId) continue // already tried on the fast path
-    try {
-      const env = await readEnvFile(envConfigPath(workspacePath, folder))
-      if (env.id === envId) return folder
-    } catch {
-      // Skip folders without a readable config.json.
-    }
-  }
-
+  if (holders.length === 1) return holders[0] as string
+  if (holders.length > 1) throw duplicateIdError({ id: envId, folders: [...holders].sort() })
   throw new CoreError(
     'ENVIRONMENT_NOT_FOUND',
     `No environment with id "${envId}" exists in this workspace.`,
@@ -327,14 +326,38 @@ export async function resolveEnvFolder(workspacePath: string, envId: string): Pr
   )
 }
 
-/** Whether a string may be used as a single path segment (see `assertSafeIdentifier`). */
-function isSafeFolderSegment(value: string): boolean {
-  try {
-    assertSafeIdentifier(value, 'environment folder')
-    return true
-  } catch {
-    return false
-  }
+/** An environment id held by more than one folder, with those folders (sorted). */
+export interface DuplicateEnvironmentId {
+  id: string
+  folders: string[]
+}
+
+/** Every id listed more than once, with the folders that hold it, in first-seen order. */
+export function findDuplicateEnvironmentIds(
+  environments: ReadonlyArray<{ id: string; folder: string }>
+): DuplicateEnvironmentId[] {
+  const byId = new Map<string, string[]>()
+  for (const env of environments) byId.set(env.id, [...(byId.get(env.id) ?? []), env.folder])
+  return [...byId.entries()]
+    .filter(([, folders]) => folders.length > 1)
+    .map(([id, folders]) => ({ id, folders: [...folders].sort() }))
+}
+
+/**
+ * The refusal of an operation on an id that several folders hold. A
+ * `WORKSPACE_INVALID` (CLI exit 4, like an unreadable environment) whose message
+ * leads with the `ENVIRONMENT_ID_DUPLICATE` token, which the renderer maps — custom
+ * properties do not survive IPC.
+ */
+function duplicateIdError(duplicate: DuplicateEnvironmentId): CoreError {
+  const names = duplicate.folders.map((f) => `"${f}"`)
+  const list = `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+  return new CoreError(
+    'WORKSPACE_INVALID',
+    `ENVIRONMENT_ID_DUPLICATE: the environment folders ${list} share the id "${duplicate.id}". ` +
+      `Give each of them its own id in its config.json.`,
+    { environmentId: duplicate.id, folders: duplicate.folders }
+  )
 }
 
 /**
@@ -480,10 +503,17 @@ export interface UnreadableEnvironment {
  * exists but cannot be read — so a caller can say "could not be read" instead of
  * letting the environment look absent. A folder with no `config.json` at all is
  * not an environment and is not reported. Same repair rule as the plain listing.
+ *
+ * `duplicates` names every id that more than one folder holds (a folder copied by
+ * hand). Both folders stay listed — they are two folders on disk — but every
+ * operation by that id is refused ({@link resolveEnvFolder}) until one of them is
+ * given its own id (ISS-0198).
  */
-export async function listEnvironmentsWithErrors(
-  workspacePath: string
-): Promise<{ environments: Environment[]; unreadable: UnreadableEnvironment[] }> {
+export async function listEnvironmentsWithErrors(workspacePath: string): Promise<{
+  environments: Environment[]
+  unreadable: UnreadableEnvironment[]
+  duplicates: DuplicateEnvironmentId[]
+}> {
   const envs: Environment[] = []
   const unreadable: UnreadableEnvironment[] = []
   const withoutConfig: string[] = []
@@ -515,7 +545,7 @@ export async function listEnvironmentsWithErrors(
   for (const folder of withoutConfig) {
     await adoptPulledRenameState(workspacePath, folder, envs)
   }
-  return { environments: envs, unreadable }
+  return { environments: envs, unreadable, duplicates: findDuplicateEnvironmentIds(envs) }
 }
 
 /** File of the cookie jar inside `.state/`; the only state file that records its environment id. */

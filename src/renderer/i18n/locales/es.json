@@ -586,7 +586,8 @@
       "nameEmpty": "El nombre debe contener al menos una letra o un dígito.",
       "folderConflict": "La carpeta a la que se traduce ese nombre ya la usa \"{{name}}\". Elegí otro nombre.",
       "notFound": "Ese entorno ya no existe. Se recargó la lista.",
-      "operationFailed": "La operación falló."
+      "operationFailed": "La operación falló.",
+      "idDuplicate": "Estas carpetas de entorno comparten el mismo id: {{folders}}. Dale a cada una su propio id en su config.json."
     },
     "contextMenu": {
       "rename": "Renombrar",
