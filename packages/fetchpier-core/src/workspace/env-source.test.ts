@@ -7,8 +7,50 @@ import {
   readDotenv,
   resolveEnvReferences,
   resolveEnvReferencesDetailed,
+  containsEnvReference,
   MAX_DOTENV_BYTES
 } from './env-source'
+
+describe('containsEnvReference (ISS-0141)', () => {
+  // Exactly what the resolver substitutes is what a script write refuses.
+  const cases = [
+    '{{$env.A}}',
+    '{{ $env.A }}',
+    'x-{{$env.A_1}}-y',
+    '{{$env.A}}{{$env.B}}',
+    '{{$ENV.A}}',
+    '{{$env.1A}}',
+    '{{$env.A-B}}',
+    '$env.A',
+    '{{env.A}}',
+    '{{$env.A}',
+    '{{$env.}}',
+    ''
+  ]
+  it.each(cases)('agrees with the resolver for %j', async (value) => {
+    const { values } = await resolveEnvReferencesDetailed(
+      { v: value },
+      { workspacePath: join(tmpdir(), 'no-such-workspace-iss-0141'), processEnv: {} }
+    )
+    const resolverSubstitutes = values.v !== value
+    expect(containsEnvReference(value)).toBe(resolverSubstitutes)
+  })
+
+  it('the detailed resolver keeps a variable named like a prototype member', async () => {
+    const { values, undefinedByVariable } = await resolveEnvReferencesDetailed(
+      { constructor: '{{$env.MISSING}}', toString: '{{$env.MISSING}}' },
+      { workspacePath: join(tmpdir(), 'no-such-workspace-iss-0141'), processEnv: {} }
+    )
+    expect(values).toEqual({ constructor: '', toString: '' })
+    expect(Object.hasOwn(undefinedByVariable, 'constructor')).toBe(true)
+    expect(undefinedByVariable.constructor).toEqual(['MISSING'])
+  })
+
+  it('is stateless across calls (no lastIndex carried over)', () => {
+    expect(containsEnvReference('{{$env.A}}')).toBe(true)
+    expect(containsEnvReference('{{$env.A}}')).toBe(true)
+  })
+})
 
 describe('parseDotenv', () => {
   it('parses bare KEY=VALUE pairs', () => {

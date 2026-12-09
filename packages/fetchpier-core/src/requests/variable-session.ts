@@ -3,8 +3,8 @@
  * variables, shared by the desktop send handler and the command-line runner.
  *
  * It layers the environment exactly as both adapters used to do by hand —
- * shared plain values (with `{{$env.NAME}}` resolved) → the per-machine local
- * layer → adapter overrides (the CLI's `--env-var`) — and then carries every
+ * shared plain values → the per-machine local layer (both with `{{$env.NAME}}`
+ * resolved) → adapter overrides (the CLI's `--env-var`, literal) — and then carries every
  * script-written change (`fp.environment.set` / `unset`) forward to the requests
  * that follow, so a token a login captures reaches the next call.
  *
@@ -34,6 +34,7 @@ import {
 import { collectReferencedVariableNames, resolveSecrets } from '../secrets/resolver'
 import { createSecretMasker, mintExecutionNonce, type SecretMasker } from '../secrets/markers'
 import { decryptValue } from '../secrets/crypto'
+import { containsEnvReference } from '../workspace/env-source'
 
 export type EnvPersistence = 'persist' | 'memory'
 
@@ -86,6 +87,11 @@ export interface VariableSession {
   apply(changes: EnvironmentChanges | undefined): Promise<EnvWriteNotPersistedWarning[]>
 }
 
+/** Own properties only: a name like `constructor` must not read `Object.prototype`. */
+const hasOwn = (record: object, name: string): boolean => Object.hasOwn(record, name)
+const ownValue = <T>(record: Record<string, T>, name: string): T | undefined =>
+  Object.hasOwn(record, name) ? record[name] : undefined
+
 export async function createVariableSession(
   options: VariableSessionOptions
 ): Promise<VariableSession> {
@@ -117,8 +123,10 @@ export async function createVariableSession(
     : { version: 1 as const, variables: {} }
   const merged = mergeEnvironmentLayers({ variables: shared }, local, currentKeyId)
 
-  // `{{$env.*}}` is resolved in the shared plain values only, before the local
-  // layer (literal) and the overrides (literal) — the order both adapters used.
+  // `{{$env.*}}` is resolved in the plain values of both environment layers —
+  // shared and local, with the same resolver (ISS-0141: a value seeded by
+  // unchecking Sync, or typed by hand, behaves like the shared one) — and never
+  // in the overrides or in script writes (a script cannot write a reference).
   const sharedPlain: Record<string, string> = {}
   for (const [name, value] of Object.entries(shared)) {
     if (typeof value === 'string' && classifyLocalWrite(name, shared) === 'plain') {
@@ -139,10 +147,13 @@ export async function createVariableSession(
       localPlain[name] = merged.variables[name]
     }
   }
+  const { values: resolvedLocal, undefinedByVariable: localEnvUndefined } =
+    await ws.dotenv.resolveReferencesDetailed(localPlain, options.processEnv)
+  const overrides = options.overrides ?? {}
   const layeredPlain: Record<string, string> = {
     ...resolvedBase,
-    ...localPlain,
-    ...(options.overrides ?? {})
+    ...resolvedLocal,
+    ...overrides
   }
 
   const isSecretName = (name: string): boolean =>
@@ -169,7 +180,7 @@ export async function createVariableSession(
   const effectiveSecretsMap = (): Record<string, string | null> => {
     const out: Record<string, string | null> = {}
     for (const [name, value] of Object.entries(merged.secretsMap)) {
-      if (overlayRemoved.has(name) || name in overlaySet) continue
+      if (overlayRemoved.has(name) || hasOwn(overlaySet, name)) continue
       out[name] = value
     }
     return out
@@ -181,7 +192,7 @@ export async function createVariableSession(
     if (manifestError !== undefined && wanted.some(isSecretName)) throw manifestError
     const fromOverlay: Record<string, string> = {}
     for (const name of wanted) {
-      if (name in overlaySet && isSecretName(name)) fromOverlay[name] = overlaySet[name]
+      if (hasOwn(overlaySet, name) && isSecretName(name)) fromOverlay[name] = overlaySet[name]
     }
     const map = effectiveSecretsMap()
     const needsDecryption = wanted.some(
@@ -217,15 +228,16 @@ export async function createVariableSession(
           : undefined
 
       // A variable the request uses whose value is still the one an undefined
-      // `{{$env.NAME}}` emptied — not replaced by a local value, an override or
-      // a script write. Variables the request does not use stay silent.
+      // `{{$env.NAME}}` emptied, judged in the layer that supplied the value (a
+      // local value replaces the shared one; an override or a script write
+      // replaces both). Variables the request does not use stay silent.
       const warnings: Array<UndefinedEnvReferenceWarning | LocalSecretOrphanedWarning> = []
       // ISS-0138: a used variable whose local ciphertext was ignored because the
       // shared layer no longer marks it secret — unless an override or a script
       // write supplied the value.
       for (const name of merged.secrecyOrphans) {
         if (!referenced.has(name)) continue
-        if (name in (options.overrides ?? {}) || name in overlaySet) continue
+        if (hasOwn(overrides, name) || hasOwn(overlaySet, name)) continue
         warnings.push({
           code: 'LOCAL_SECRET_ORPHANED',
           name,
@@ -233,10 +245,12 @@ export async function createVariableSession(
         })
       }
       for (const name of referenced) {
-        const missing = envUndefined[name]
-        if (!missing) continue
-        if (name in localPlain || name in (options.overrides ?? {}) || name in overlaySet) continue
         if (overlayRemoved.has(name)) continue
+        if (hasOwn(overrides, name) || hasOwn(overlaySet, name)) continue
+        const missing = hasOwn(localPlain, name)
+          ? ownValue(localEnvUndefined, name)
+          : ownValue(envUndefined, name)
+        if (!missing) continue
         for (const envName of missing) {
           warnings.push({ code: 'UNDEFINED_ENV_REFERENCE', name, envName })
         }
@@ -254,8 +268,18 @@ export async function createVariableSession(
       }
     },
 
-    async apply(changes: EnvironmentChanges | undefined): Promise<EnvWriteNotPersistedWarning[]> {
-      if (!changes) return []
+    async apply(input: EnvironmentChanges | undefined): Promise<EnvWriteNotPersistedWarning[]> {
+      if (!input) return []
+      // A script cannot write a `{{$env.NAME}}` reference (ISS-0141): the sandbox
+      // refuses it at the call, with the error in the script result. Dropped here
+      // too, so no other producer of changes can bring one into the overlay or the
+      // local layer, where the next session would resolve it against the host.
+      const changes: EnvironmentChanges = {
+        set: Object.fromEntries(
+          Object.entries(input.set).filter(([, value]) => !containsEnvReference(value))
+        ),
+        removed: input.removed
+      }
       for (const [name, value] of Object.entries(changes.set)) {
         overlaySet[name] = value
         overlayRemoved.delete(name)

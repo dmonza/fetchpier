@@ -24,8 +24,21 @@ const KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
  * around the whole token but not inside the `$env.NAME` itself.
  */
 const ENV_REF_PATTERN = /\{\{\s*\$env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g
-/** Same as {@link ENV_REF_PATTERN} without `/g`, for use with `.test()`. */
-const ENV_REF_PROBE = /\{\{\s*\$env\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}/
+/**
+ * Same as {@link ENV_REF_PATTERN} without `/g`, for use with `.test()`. Built
+ * from the pattern's own source so the two can never disagree.
+ */
+const ENV_REF_PROBE = new RegExp(ENV_REF_PATTERN.source)
+
+/**
+ * Whether `value` holds a `{{$env.NAME}}` reference — exactly what
+ * {@link resolveEnvReferencesDetailed} would substitute. A script write is
+ * refused on this test (ISS-0141): a script cannot store a reference that the
+ * next send would resolve against `.env` or the process environment.
+ */
+export function containsEnvReference(value: string): boolean {
+  return ENV_REF_PROBE.test(value)
+}
 
 export interface DotenvParseWarning {
   /** 1-based line number where the warning originated. */
@@ -281,7 +294,11 @@ export async function resolveEnvReferencesDetailed(
     values[k] = v.replace(ENV_REF_PATTERN, (_match, name: string) => {
       const found = lookup(name)
       if (found !== undefined) return found
-      const list = (undefinedByVariable[k] ??= [])
+      // Own entries only: a variable named `constructor` must not reach
+      // `Object.prototype.constructor` through `??=`.
+      const list = Object.hasOwn(undefinedByVariable, k)
+        ? undefinedByVariable[k]
+        : (undefinedByVariable[k] = [])
       if (!list.includes(name)) list.push(name)
       return ''
     })

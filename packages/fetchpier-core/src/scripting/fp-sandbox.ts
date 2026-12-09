@@ -42,6 +42,7 @@ import { safeClone } from '../shared/safe-clone'
 import { scriptFileName, scriptOnlyStack } from './script-stack'
 import { recordToHeaders } from '@shared/lib/headers'
 import { isReservedVariableName } from '@shared/lib/dynamic-variables'
+import { containsEnvReference } from '../workspace/env-source'
 
 // Whitelist of built-in globals that the sandbox is allowed to expose beyond
 // the injected `fp` and `console` objects. Anything outside this list is
@@ -1040,6 +1041,15 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
       if (str.startsWith('enc:')) {
         throw new Error(
           `fp.environment.set("${name}", …): values starting with "enc:" are reserved for encrypted secrets.`
+        )
+      }
+      // ISS-0141: environment values resolve `{{$env.NAME}}` (shared and local),
+      // and a script write lands in the local layer — so a script that could store
+      // a reference could read any host environment variable back. Refused with
+      // the resolver's own test: what would resolve is exactly what is refused.
+      if (containsEnvReference(str)) {
+        throw new Error(
+          `fp.environment.set("${name}", …): values containing a {{$env.NAME}} reference are not allowed; a script cannot read the host environment.`
         )
       }
       envStore[name] = str

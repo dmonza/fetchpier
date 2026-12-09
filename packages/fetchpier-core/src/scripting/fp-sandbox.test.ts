@@ -245,6 +245,57 @@ describe('runFpScript — pre-request', () => {
     expect(outcome.result.environmentChanges).toBeUndefined()
   })
 
+  // ISS-0141 (owner condition): local values resolve `{{$env.NAME}}`, so a script
+  // writing one could read any host variable back through the local layer.
+  it.each(['{{$env.HOST_SECRET}}', 'Bearer {{ $env.HOST_SECRET }}!', 'a{{$env._X1}}b'])(
+    'env.set refuses a value holding an $env reference: %s',
+    (value) => {
+      const outcome = runFpScript({
+        phase: 'pre-request',
+        script: `fp.environment.set("x", ${JSON.stringify(value)});`,
+        request: baseRequest(),
+        environment: {},
+        variables: {}
+      })
+      expect(outcome.result.success).toBe(false)
+      expect(outcome.result.error?.message).toMatch(/\{\{\$env\.NAME\}\} reference/)
+      expect(outcome.result.environmentChanges).toBeUndefined()
+      expect(outcome.environment).not.toHaveProperty('x')
+    }
+  )
+
+  it('a caught refusal leaves nothing set, readable or carried as a change', () => {
+    const outcome = runFpScript({
+      phase: 'pre-request',
+      script: `
+        try { fp.environment.set("x", "{{$env.HOST_SECRET}}") } catch (e) { fp.environment.set("err", "refused") }
+        fp.variables.set("read", String(fp.environment.get("x")))
+      `,
+      request: baseRequest(),
+      environment: {},
+      variables: {}
+    })
+    expect(outcome.result.success).toBe(true)
+    expect(outcome.result.environmentChanges).toEqual({ set: { err: 'refused' }, removed: [] })
+    expect(outcome.environment).not.toHaveProperty('x')
+    expect(outcome.variables.read).toBe('undefined')
+  })
+
+  it.each(['{{$ENV.X}}', '{{$env.1X}}', '$env.X', '{{env.X}}', '{{$env.X}', '{{$env.X-Y}}'])(
+    'env.set accepts a value that only looks like a reference: %s',
+    (value) => {
+      const outcome = runFpScript({
+        phase: 'pre-request',
+        script: `fp.environment.set("x", ${JSON.stringify(value)});`,
+        request: baseRequest(),
+        environment: {},
+        variables: {}
+      })
+      expect(outcome.result.success).toBe(true)
+      expect(outcome.result.environmentChanges?.set.x).toBe(value)
+    }
+  )
+
   it('writes to fp.variables for later post-response use', () => {
     const pre = runFpScript({
       phase: 'pre-request',

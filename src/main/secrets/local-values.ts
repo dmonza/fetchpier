@@ -282,8 +282,11 @@ export async function clearLocalValue(
 }
 
 /**
- * REQ-0075 §6.2 — seed the local layer for `name` with the *current resolved
- * shared value*, the divergence-gesture's creation path (unchecking Sync). The
+ * REQ-0075 §6.2 — seed the local layer for `name` with the *current shared
+ * value*, the divergence-gesture's creation path (unchecking Sync). A plain value
+ * is copied as stored: a `{{$env.NAME}}` reference stays a reference (the
+ * session resolves it in the local layer like in the shared one), so a `.env`
+ * value is never written to `localvalues.json` (ISS-0141). The
  * renderer never supplies the value, so a secret's plaintext never crosses IPC
  * (CA-01): the main process reads the shared value and writes it through the
  * existing sticky-secrecy persist path (secret-named ⇒ re-encrypted under the

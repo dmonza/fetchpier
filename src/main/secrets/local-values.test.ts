@@ -30,7 +30,7 @@ import * as service from './service'
 import * as local from './local-values'
 import { lockAll } from './unlock-state'
 import { storeWorkspaceKey } from './keystore'
-import { secrets, workspace } from '@fetchpier/core'
+import { requests, secrets, workspace } from '@fetchpier/core'
 
 let ws: string
 
@@ -402,6 +402,36 @@ describe('seedLocalValue', () => {
 
     const lv = await secrets.readLocalValues(ws, 'dev')
     expect(lv.variables.apiToken).toBeUndefined()
+  })
+
+  it('a seeded {{$env.NAME}} keeps sending the .env value, which never reaches the local file (ISS-0141)', async () => {
+    await writeConfig('dev', { variables: { apiKey: '{{$env.API_KEY}}' } })
+    await fs.writeFile(join(ws, '.env'), 'API_KEY=REAL-KEY\n')
+    // As the send handler builds it: base = the shared plain map the renderer sends.
+    const send = async (): Promise<string | undefined> => {
+      const session = await requests.createVariableSession({
+        workspace: workspace.openWorkspace(ws),
+        environmentId: 'dev',
+        basePlainVariables: { apiKey: '{{$env.API_KEY}}' },
+        processEnv: {},
+        getKey: async () => null,
+        persistence: 'persist'
+      })
+      const { request } = await session.prepare({
+        method: 'GET',
+        url: 'https://api.example.com/x?k={{apiKey}}',
+        headers: {}
+      })
+      return request.variables?.apiKey
+    }
+    expect(await send()).toBe('REAL-KEY')
+
+    await local.seedLocalValue(ws, 'dev', 'apiKey')
+
+    const raw = await readValuesRaw('dev')
+    expect(raw).not.toContain('REAL-KEY')
+    expect((await secrets.readLocalValues(ws, 'dev')).variables.apiKey).toBe('{{$env.API_KEY}}')
+    expect(await send()).toBe('REAL-KEY')
   })
 })
 

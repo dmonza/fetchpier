@@ -124,6 +124,153 @@ describe('createVariableSession — undefined {{$env.*}} advisory (CLI hardening
   })
 })
 
+describe('createVariableSession — {{$env.*}} in local values (ISS-0141)', () => {
+  const uses = (...vars: string[]): HttpRequest => ({
+    method: 'GET',
+    url: `https://x/?${vars.map((v) => `${v}={{${v}}}`).join('&')}`,
+    headers: {}
+  })
+
+  it('a local value seeded with the shared reference resolves like the shared one', async () => {
+    await writeEnv({ apiKey: '{{$env.API_KEY}}' })
+    await fs.writeFile(join(ws, '.env'), 'API_KEY=REAL-KEY\n')
+    const synced = await (await session()).prepare(uses('apiKey'))
+    expect(synced.request.variables?.apiKey).toBe('REAL-KEY')
+    await writeLocalValues(ws, 'dev', { version: 1, variables: { apiKey: '{{$env.API_KEY}}' } })
+    const seeded = await (await session()).prepare(uses('apiKey'))
+    expect(seeded.request.variables?.apiKey).toBe('REAL-KEY')
+    expect(seeded.warnings).toEqual([])
+  })
+
+  it('the desktop path (renderer-sent base) resolves the seeded local value too', async () => {
+    await writeEnv({ apiKey: '{{$env.API_KEY}}' })
+    await writeLocalValues(ws, 'dev', { version: 1, variables: { apiKey: '{{$env.API_KEY}}' } })
+    const s = await session({
+      basePlainVariables: { apiKey: '{{$env.API_KEY}}' },
+      processEnv: { API_KEY: 'from-os' }
+    })
+    expect((await s.prepare(uses('apiKey'))).request.variables?.apiKey).toBe('from-os')
+  })
+
+  it('a hand-typed local reference resolves over a literal shared value, composed too', async () => {
+    await writeEnv({ token: 'shared-literal', auth: 'none' })
+    await writeLocalValues(ws, 'dev', {
+      version: 1,
+      variables: { token: '{{$env.TOKEN}}', auth: 'Bearer {{ $env.TOKEN }}-{{$env.SUFFIX}}' }
+    })
+    const s = await session({ processEnv: { TOKEN: 't0k', SUFFIX: 's' } })
+    const { request } = await s.prepare(uses('token', 'auth'))
+    expect(request.variables).toMatchObject({ token: 't0k', auth: 'Bearer t0k-s' })
+  })
+
+  it('a local-only variable holding a reference resolves', async () => {
+    await writeEnv({})
+    await writeLocalValues(ws, 'dev', { version: 1, variables: { mine: '{{$env.MINE}}' } })
+    const s = await session({ processEnv: { MINE: 'only-here' } })
+    expect((await s.prepare(uses('mine'))).request.variables?.mine).toBe('only-here')
+  })
+
+  it('advises a used local value whose $env source is undefined', async () => {
+    await writeEnv({ token: 'shared-literal' })
+    await writeLocalValues(ws, 'dev', { version: 1, variables: { token: '{{$env.LOCAL_ONLY}}' } })
+    const prepared = await (await session()).prepare(uses('token'))
+    expect(prepared.request.variables?.token).toBe('')
+    expect(prepared.warnings).toEqual([
+      { code: 'UNDEFINED_ENV_REFERENCE', name: 'token', envName: 'LOCAL_ONLY' }
+    ])
+    // Unused: silent.
+    expect((await (await session()).prepare(get('https://x/'))).warnings).toEqual([])
+  })
+
+  it('a defined local reference silences the shared undefined one', async () => {
+    await writeEnv({ token: '{{$env.MISSING}}' })
+    await writeLocalValues(ws, 'dev', { version: 1, variables: { token: '{{$env.DEFINED}}' } })
+    const prepared = await (await session({ processEnv: { DEFINED: 'ok' } })).prepare(uses('token'))
+    expect(prepared.request.variables?.token).toBe('ok')
+    expect(prepared.warnings).toEqual([])
+  })
+
+  it('an override or a script write still wins over a resolved local reference', async () => {
+    await writeEnv({})
+    await writeLocalValues(ws, 'dev', { version: 1, variables: { token: '{{$env.NOPE}}' } })
+    const flagged = await session({ overrides: { token: 'flag' } })
+    const p1 = await flagged.prepare(uses('token'))
+    expect(p1.request.variables?.token).toBe('flag')
+    expect(p1.warnings).toEqual([])
+    const scripted = await session()
+    await scripted.apply({ set: { token: 'jwt' }, removed: [] })
+    const p2 = await scripted.prepare(uses('token'))
+    expect(p2.request.variables?.token).toBe('jwt')
+    expect(p2.warnings).toEqual([])
+  })
+
+  it('the resolved .env value is never written to the local file', async () => {
+    await writeEnv({ apiKey: '{{$env.API_KEY}}' })
+    await fs.writeFile(join(ws, '.env'), 'API_KEY=REAL-KEY\n')
+    await writeLocalValues(ws, 'dev', { version: 1, variables: { apiKey: '{{$env.API_KEY}}' } })
+    const s = await session({ persistence: 'persist' })
+    await s.prepare(uses('apiKey'))
+    await s.apply({ set: { other: 'v' }, removed: [] })
+    const raw = await fs.readFile(
+      join(ws, 'environments', 'dev', '.state', 'localvalues.json'),
+      'utf8'
+    )
+    expect(raw).not.toContain('REAL-KEY')
+    expect((await readLocalValues(ws, 'dev')).variables.apiKey).toBe('{{$env.API_KEY}}')
+  })
+
+  it('variables named like Object.prototype members do not break the send', async () => {
+    await writeEnv({ constructor: '{{$env.MISSING}}', toString: 'shared' })
+    await writeLocalValues(ws, 'dev', { version: 1, variables: { valueOf: '{{$env.V}}' } })
+    const s = await session({ processEnv: { V: 'v' } })
+    const prepared = await s.prepare(uses('constructor', 'toString', 'valueOf', 'hasOwnProperty'))
+    expect(prepared.request.variables).toMatchObject({
+      constructor: '',
+      toString: 'shared',
+      valueOf: 'v'
+    })
+    expect(prepared.warnings).toEqual([
+      { code: 'UNDEFINED_ENV_REFERENCE', name: 'constructor', envName: 'MISSING' }
+    ])
+  })
+})
+
+describe('createVariableSession — a script write cannot carry an $env reference (ISS-0141)', () => {
+  it('apply() drops a reference write from later sends and from the local file', async () => {
+    await writeEnv({ x: 'shared' })
+    const s = await session({ persistence: 'persist', processEnv: { HOST_SECRET: 'leak' } })
+    await s.apply({ set: { x: '{{$env.HOST_SECRET}}', y: 'kept' }, removed: [] })
+    const { request } = await s.prepare(get('https://x/?x={{x}}'))
+    expect(request.variables?.x).toBe('shared')
+    expect(request.variables?.y).toBe('kept')
+    const local = (await readLocalValues(ws, 'dev')).variables
+    expect(local).not.toHaveProperty('x')
+    expect(local.y).toBe('kept')
+    // The next session (the desktop's next send) has no value from it either.
+    const next = await session({ processEnv: { HOST_SECRET: 'leak' } })
+    expect((await next.prepare(get('https://x/?x={{x}}'))).request.variables?.x).toBe('shared')
+  })
+
+  it('a send after a refused script write has no value from it', async () => {
+    const { runFpScript } = await import('../scripting/fp-sandbox')
+    await writeEnv({})
+    const s = await session({ persistence: 'persist', processEnv: { HOST_SECRET: 'leak' } })
+    const outcome = runFpScript({
+      phase: 'pre-request',
+      script: `try { fp.environment.set("x", "{{$env.HOST_SECRET}}") } catch (e) {}`,
+      request: get('https://x/'),
+      environment: {},
+      variables: {}
+    })
+    await s.apply(outcome.result.environmentChanges)
+    expect((await s.prepare(get('https://x/?x={{x}}'))).request.variables).not.toHaveProperty('x')
+    const next = await session({ processEnv: { HOST_SECRET: 'leak' } })
+    expect((await next.prepare(get('https://x/?x={{x}}'))).request.variables).not.toHaveProperty(
+      'x'
+    )
+  })
+})
+
 describe('createVariableSession — carry-forward', () => {
   it('a script write reaches every later send', async () => {
     await writeEnv({ baseUrl: 'https://api' })
