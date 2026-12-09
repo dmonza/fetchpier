@@ -57,11 +57,78 @@ describe('decodeResponseText', () => {
   })
 
   it.each([
-    ['iso-8859-1', Buffer.from('Mañana café', 'latin1'), 'Mañana café', 'windows-1252'],
+    [
+      'iso-8859-1',
+      Buffer.concat([Buffer.from('Mañana café ', 'latin1'), Buffer.from([0x96, 0x85])]),
+      'Mañana café –…',
+      'windows-1252'
+    ],
     ['windows-1252', Buffer.from([0x80, 0x20, 0x93, 0x61, 0x94]), '€ “a”', 'windows-1252'],
     ['Shift_JIS', Buffer.from([0x93, 0xfa, 0x96, 0x7b]), '日本', 'shift_jis']
   ])('decodes a body declared as %s', (label, bytes, text, charset) => {
     expect(decodeResponseText(bytes, `text/html; charset=${label}`)).toEqual({ text, charset })
+  })
+
+  // ISS-0381. The Encoding Standard's index-windows-1252 for 0x80–0x9F; the
+  // five bytes it leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) stay the C1
+  // control of the same value. Every other byte is its own code point.
+  const WINDOWS_1252_80_9F = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f' + '\u0090‘’“”•–—˜™š›œ\u009džŸ'
+  const allBytes = Buffer.from(Array.from({ length: 256 }, (_v, i) => i))
+  const allBytesText =
+    String.fromCharCode(...Array.from({ length: 0x80 }, (_v, i) => i)) +
+    WINDOWS_1252_80_9F +
+    String.fromCharCode(...Array.from({ length: 0x60 }, (_v, i) => 0xa0 + i))
+
+  it.each(['windows-1252', 'iso-8859-1', 'latin1', 'us-ascii', 'cp1252'])(
+    'decodes all 256 bytes of a body declared as %s as the Encoding Standard does',
+    (label) => {
+      expect(decodeResponseText(allBytes, `text/plain; charset=${label}`)).toEqual({
+        text: allBytesText,
+        charset: 'windows-1252'
+      })
+    }
+  )
+
+  it('decodes a windows-1252 body longer than one chunk whole', () => {
+    const bytes = Buffer.concat([Buffer.alloc(20_001, 0x80), Buffer.from('a')])
+    expect(decodeResponseText(bytes, 'text/plain; charset=windows-1252').text).toBe(
+      `${'€'.repeat(20_001)}a`
+    )
+  })
+
+  // Some Node releases (the 22 line up to the engines floor included, early
+  // 24 releases) decode windows-1252 as Latin-1: 0x80–0x9F come back as C1
+  // controls while `encoding` still says windows-1252. This stand-in does the
+  // same, so the product-side decode is pinned whatever runtime the gate runs on.
+  describe('on a runtime that decodes windows-1252 as Latin-1', () => {
+    const Real = globalThis.TextDecoder
+    class Latin1Decoder extends Real {
+      override decode(...args: Parameters<InstanceType<typeof Real>['decode']>): string {
+        const [input] = args
+        if (this.encoding !== 'windows-1252' || !ArrayBuffer.isView(input)) {
+          return super.decode(...args)
+        }
+        return Buffer.from(input.buffer, input.byteOffset, input.byteLength).toString('latin1')
+      }
+    }
+    beforeEach(() => vi.stubGlobal('TextDecoder', Latin1Decoder))
+    afterEach(() => vi.unstubAllGlobals())
+
+    it.each(['windows-1252', 'iso-8859-1'])(
+      'still decodes 0x80–0x9F of a body declared as %s as the standard does',
+      (label) => {
+        expect(decodeResponseText(allBytes, `text/plain; charset=${label}`)).toEqual({
+          text: allBytesText,
+          charset: 'windows-1252'
+        })
+      }
+    )
+
+    it('leaves the other encodings to the runtime', () => {
+      expect(
+        decodeResponseText(Buffer.from([0x93, 0xfa, 0x96, 0x7b]), 'text/plain; charset=shift_jis')
+      ).toEqual({ text: '日本', charset: 'shift_jis' })
+    })
   })
 
   it.each([
