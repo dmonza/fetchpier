@@ -124,7 +124,7 @@
     "@electron/get": {
       "undici": "7.30.1"
     },
-    "minimatch@>=7.0.0 <11.0.1": "11.0.9",
+    "minimatch@>=7.0.0 <11.0.1": "11.0.10",
     "generate-license-file": {
       "glob": "14.0.6"
     },
