@@ -7,6 +7,7 @@ import {
   deleteEnvironment,
   duplicateEnvironment,
   listEnvironments,
+  listEnvironmentsWithErrors,
   readEnvFile,
   renameEnvironment,
   resolveEnvFolder,
@@ -746,5 +747,187 @@ describe('leftover folder with only .state/ (ISS-0170, owner decision 1a 2c)', (
         .then(() => true)
         .catch(() => false)
     ).toBe(false)
+  })
+})
+
+// ── ISS-0199 — a pulled rename leaves this machine's .state/ in the old folder ──
+
+describe('pulled rename: the leftover .state/ follows its environment (ISS-0199)', () => {
+  const stateOf = (ws: string, folder: string): string => join(ws, 'environments', folder, '.state')
+
+  const exists = (p: string): Promise<boolean> =>
+    fs
+      .access(p)
+      .then(() => true)
+      .catch(() => false)
+
+  /**
+   * Environment `id` living in `from/` with one cookie and one local override on this
+   * machine, then what a pull of a teammate's rename does: the tracked `config.json`
+   * moves to `to/` (same id, new name), the ignored `.state/` stays in `from/`.
+   */
+  async function seedPulledRename(ws: string, from: string, to: string, id = 'X'): Promise<void> {
+    await seed(ws, from, { id, name: from })
+    await captureFromResponse(ws, id, 'https://api.example.com/login', ['sid=abc; Path=/'])
+    await writeLocalValues(ws, id, { version: 1, variables: { token: 'local-only' } })
+    await fs.rm(configOf(ws, from))
+    await seed(ws, to, { id, name: to })
+  }
+
+  async function cookieNames(ws: string, id = 'X'): Promise<string[]> {
+    return (await getMatchingCookies(ws, id, 'https://api.example.com/orders')).map((c) => c.name)
+  }
+
+  it('moves the state into the renamed environment, which then reads its cookies and local values', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    expect(await cookieNames(ws)).toEqual([])
+
+    const { environments, unreadable } = await listEnvironmentsWithErrors(ws)
+
+    expect(environments.map((e) => [e.id, e.folder])).toEqual([['X', 'stage']])
+    expect(unreadable).toEqual([])
+    expect(await cookieNames(ws)).toEqual(['sid'])
+    expect((await readLocalValues(ws, 'X')).variables).toEqual({ token: 'local-only' })
+    expect(await folderExists(ws, 'staging')).toBe(false)
+  })
+
+  it('does nothing more on a second listing', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    await listEnvironments(ws)
+    const before = await fs.readFile(join(stateOf(ws, 'stage'), 'cookies.json'), 'utf-8')
+
+    expect((await listEnvironments(ws)).map((e) => e.folder)).toEqual(['stage'])
+
+    expect(await fs.readdir(join(ws, 'environments'))).toEqual(['stage'])
+    expect(await fs.readFile(join(stateOf(ws, 'stage'), 'cookies.json'), 'utf-8')).toBe(before)
+  })
+
+  it('leaves both folders alone when the renamed environment already has a .state/', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    await fs.mkdir(stateOf(ws, 'stage'), { recursive: true })
+    await fs.writeFile(join(stateOf(ws, 'stage'), 'localvalues.json'), 'theirs')
+
+    await listEnvironments(ws)
+
+    expect(await fs.readdir(stateOf(ws, 'stage'))).toEqual(['localvalues.json'])
+    expect(await fs.readFile(join(stateOf(ws, 'stage'), 'localvalues.json'), 'utf-8')).toBe(
+      'theirs'
+    )
+    expect((await fs.readdir(stateOf(ws, 'staging'))).sort()).toEqual([
+      'cookies.json',
+      'localvalues.json'
+    ])
+  })
+
+  it('leaves a leftover whose jar names no listed environment (a pulled delete)', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    await fs.rm(join(ws, 'environments', 'stage'), { recursive: true })
+    await seed(ws, 'stage', { id: 'OTHER', name: 'stage' })
+
+    await listEnvironments(ws)
+
+    expect(await exists(stateOf(ws, 'stage'))).toBe(false)
+    expect((await fs.readdir(stateOf(ws, 'staging'))).sort()).toEqual([
+      'cookies.json',
+      'localvalues.json'
+    ])
+  })
+
+  it('leaves a leftover with no cookie jar, since nothing names its environment', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    await fs.rm(join(stateOf(ws, 'staging'), 'cookies.json'))
+
+    await listEnvironments(ws)
+
+    expect(await exists(stateOf(ws, 'stage'))).toBe(false)
+    expect(await fs.readdir(stateOf(ws, 'staging'))).toEqual(['localvalues.json'])
+  })
+
+  it('leaves the leftover when two listed folders share the jar’s id', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    await seed(ws, 'stage-copy', { id: 'X', name: 'stage-copy' })
+
+    const listed = await listEnvironments(ws)
+
+    expect(listed.map((e) => e.folder).sort()).toEqual(['stage', 'stage-copy'])
+    expect(await exists(stateOf(ws, 'stage'))).toBe(false)
+    expect(await exists(stateOf(ws, 'stage-copy'))).toBe(false)
+    expect(await exists(join(stateOf(ws, 'staging'), 'cookies.json'))).toBe(true)
+  })
+
+  it.each([
+    ['a jar that does not parse', '{ not json'],
+    ['a jar with no environmentId', '{"cookies":[]}'],
+    ['a jar whose environmentId is not a string', '{"environmentId":7,"cookies":[]}']
+  ])('leaves the leftover and still lists with %s', async (_label, jar) => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    await fs.writeFile(join(stateOf(ws, 'staging'), 'cookies.json'), jar)
+
+    expect((await listEnvironments(ws)).map((e) => e.folder)).toEqual(['stage'])
+
+    expect(await exists(stateOf(ws, 'stage'))).toBe(false)
+    expect(await fs.readFile(join(stateOf(ws, 'staging'), 'cookies.json'), 'utf-8')).toBe(jar)
+  })
+
+  it('leaves a config-less folder that also holds the user’s files', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    await fs.writeFile(join(ws, 'environments', 'staging', 'notes.txt'), 'mine')
+
+    await listEnvironments(ws)
+
+    expect(await exists(stateOf(ws, 'stage'))).toBe(false)
+    expect(await exists(join(stateOf(ws, 'staging'), 'cookies.json'))).toBe(true)
+  })
+
+  it('never moves a .state that is a link, nor follows it', async () => {
+    const ws = newWorkspace()
+    await seed(ws, 'stage', { id: 'X', name: 'stage' })
+    const outside = newWorkspace()
+    await fs.writeFile(join(outside, 'cookies.json'), '{"environmentId":"X","cookies":[]}')
+    await fs.mkdir(join(ws, 'environments', 'staging'))
+    await fs.symlink(outside, stateOf(ws, 'staging'), 'junction')
+
+    await listEnvironments(ws)
+
+    expect(await exists(stateOf(ws, 'stage'))).toBe(false)
+    expect((await fs.lstat(stateOf(ws, 'staging'))).isSymbolicLink()).toBe(true)
+    expect(await fs.readdir(outside)).toEqual(['cookies.json'])
+  })
+
+  it('still lists, leaving both folders as they were, when the move fails', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+    vi.spyOn(fs, 'rename').mockRejectedValue(
+      Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    )
+
+    expect((await listEnvironments(ws)).map((e) => e.folder)).toEqual(['stage'])
+
+    expect(await exists(stateOf(ws, 'stage'))).toBe(false)
+    expect((await fs.readdir(stateOf(ws, 'staging'))).sort()).toEqual([
+      'cookies.json',
+      'localvalues.json'
+    ])
+  })
+
+  it('moves the state once when two listings run together', async () => {
+    const ws = newWorkspace()
+    await seedPulledRename(ws, 'staging', 'stage')
+
+    const [a, b] = await Promise.all([listEnvironments(ws), listEnvironments(ws)])
+
+    expect(a.map((e) => e.folder)).toEqual(['stage'])
+    expect(b.map((e) => e.folder)).toEqual(['stage'])
+    expect(await folderExists(ws, 'staging')).toBe(false)
+    expect(await cookieNames(ws)).toEqual(['sid'])
+    expect((await readLocalValues(ws, 'X')).variables).toEqual({ token: 'local-only' })
   })
 })

@@ -9,7 +9,9 @@ import type {
   RequestEditorState,
   BodyType,
   RawSubtype,
-  AuthConfig
+  AuthConfig,
+  MultipartPart,
+  MultipartTextPart
 } from '@shared/types'
 import { DEFAULT_REQUEST_STATE } from '@shared/types'
 import { sanitizeName, sanitizeSegments } from '../sanitize'
@@ -340,12 +342,138 @@ function paramsToKeyValuePairs(
     }))
 }
 
+/** What a body builder hands to `buildOperation`. No `contentType` means no header row. */
+interface BuiltBody {
+  contentType?: string
+  bodyText?: string
+  bodyType?: BodyType
+  formFields?: KeyValuePair[]
+  multipartParts?: MultipartPart[]
+}
+
+/** Whether a media type (parameters and case aside) is `multipart/form-data`. */
+function isMultipartFormData(mediaType: string | undefined): boolean {
+  return mediaType?.split(';')[0].trim().toLowerCase() === 'multipart/form-data'
+}
+
+const LINE_BREAK = /[\r\n]/
+
+/**
+ * The multipart body both spec versions map to: the parts as given, no raw
+ * body, and no `contentType`: the encoder owns the multipart header (and its
+ * boundary), so no Content-Type row is added.
+ */
+function multipartBody(parts: MultipartTextPart[]): BuiltBody {
+  return { bodyType: 'multipart-form', bodyText: '', multipartParts: parts }
+}
+
+/**
+ * Adds one multipart part, as the third-party collection importer does: a
+ * file field cannot carry a file (a file part needs a workspace-staged file),
+ * so it becomes a disabled empty text part named after the field, with a
+ * `body-binary-placeholder` warning. A name with a line break cannot be
+ * written on a `# @multipart-part` line, so that field is skipped with a warning.
+ */
+function pushPart(
+  parts: MultipartTextPart[],
+  field: { name: string; value: string; isFile: boolean; contentType?: string; disabled?: boolean },
+  warnings: SchemaImportWarning[],
+  location: string
+): void {
+  if (LINE_BREAK.test(field.name)) {
+    warnings.push({
+      kind: 'other',
+      message: `Multipart field ${JSON.stringify(field.name)} has a line break in its name; it was not imported`,
+      location
+    })
+    return
+  }
+  if (field.isFile) {
+    warnings.push({
+      kind: 'body-binary-placeholder',
+      message: `Field "${field.name}" is a file upload; imported as a disabled empty text field — attach the file in the editor`,
+      location
+    })
+  }
+  parts.push({
+    kind: 'text',
+    id: `mp-${parts.length}`,
+    name: field.name,
+    value: field.isFile ? '' : field.value,
+    ...(field.contentType !== undefined && { contentType: field.contentType }),
+    ...((field.isFile || field.disabled === true) && { disabled: true })
+  })
+}
+
+/**
+ * Whether a (resolved) property schema describes file content: `format:
+ * binary` (OAS 3.0), a `contentMediaType` (OAS 3.1), or an array of those.
+ */
+function isFileSchema(schema: Record<string, unknown> | undefined, refs: Refs): boolean {
+  if (!schema) return false
+  if (schema['format'] === 'binary' || typeof schema['contentMediaType'] === 'string') return true
+  if (schema['type'] !== 'array' || schema['items'] === undefined) return false
+  const items = refs.schema(schema['items'])
+  if ('marker' in items || !items.schema) return false
+  return items.schema['format'] === 'binary' || typeof items.schema['contentMediaType'] === 'string'
+}
+
+/**
+ * A part's Content-Type from `encoding.<prop>.contentType`: the first entry of
+ * a comma-separated list. A wildcard range or a line break is not a part
+ * Content-Type that can be sent or written, so it is dropped.
+ */
+function encodingContentType(encoding: unknown, prop: string): string | undefined {
+  if (!encoding || typeof encoding !== 'object') return undefined
+  if (!Object.hasOwn(encoding, prop)) return undefined
+  const entry = (encoding as Record<string, unknown>)[prop]
+  const raw =
+    entry && typeof entry === 'object'
+      ? (entry as Record<string, unknown>)['contentType']
+      : undefined
+  if (typeof raw !== 'string' || LINE_BREAK.test(raw)) return undefined
+  const first = raw.split(',')[0].trim()
+  return first === '' || first.includes('*') ? undefined : first
+}
+
+/** A sample as part text: strings as they are, `null` empty, the rest as compact JSON. */
+function partText(sample: unknown): string {
+  if (typeof sample === 'string') return sample
+  if (sample === null || sample === undefined) return ''
+  if (typeof sample === 'object') return JSON.stringify(sample)
+  return String(sample)
+}
+
+/** OAS 3: one part per property of the media type's schema. */
+function buildOas3Multipart(
+  entry: { schema?: unknown; encoding?: unknown },
+  warnings: SchemaImportWarning[],
+  location: string,
+  refs: Refs
+): BuiltBody {
+  const schema = refs.object(entry.schema)
+  const rawProps = schema?.['properties']
+  const props =
+    rawProps && typeof rawProps === 'object' ? (rawProps as Record<string, unknown>) : {}
+  const parts: MultipartTextPart[] = []
+  for (const [name, raw] of Object.entries(props)) {
+    const resolved = refs.schema(raw)
+    const isFile = !('marker' in resolved) && isFileSchema(resolved.schema, refs)
+    const value = isFile
+      ? ''
+      : partText(generateExampleFromJsonSchema(raw as never, 0, refs.generator))
+    const contentType = encodingContentType(entry.encoding, name)
+    pushPart(parts, { name, value, isFile, contentType }, warnings, location)
+  }
+  return multipartBody(parts)
+}
+
 function pickRequestBodyContent(
   requestBody: unknown,
   warnings: SchemaImportWarning[],
   location: string,
   refs: Refs
-): { contentType?: string; bodyText?: string; bodyType?: BodyType; formFields?: KeyValuePair[] } {
+): BuiltBody {
   const resolvedBody = refs.object(requestBody)
   if (!resolvedBody) return {}
   const content = resolvedBody['content'] as Record<string, unknown> | undefined
@@ -371,8 +499,9 @@ function pickRequestBodyContent(
   if (!chosen) return {}
 
   const entry = refs.object(content[chosen]) as
-    { schema?: Record<string, unknown>; example?: unknown } | undefined
+    { schema?: Record<string, unknown>; example?: unknown; encoding?: unknown } | undefined
   if (!entry) return {}
+  if (isMultipartFormData(chosen)) return buildOas3Multipart(entry, warnings, location, refs)
   if (chosen === 'application/json') {
     const example =
       entry.example ?? generateExampleFromJsonSchema(entry.schema as never, 0, refs.generator)
@@ -397,14 +526,6 @@ function pickRequestBodyContent(
     })
     return { contentType: chosen, bodyType: 'x-www-form-urlencoded', formFields }
   }
-  if (chosen === 'multipart/form-data') {
-    warnings.push({
-      kind: 'missing-example',
-      message: 'multipart/form-data body not fully supported; using raw placeholder',
-      location
-    })
-    return { contentType: chosen, bodyType: 'raw', bodyText: '' }
-  }
   // xml / text / unknown
   const example =
     entry.example ?? generateExampleFromJsonSchema(entry.schema as never, 0, refs.generator)
@@ -423,18 +544,56 @@ function buildSwaggerFormBody(params: ParamInfo[], refs: Refs): KeyValuePair[] {
     }))
 }
 
+/**
+ * Swagger 2.0 `formData` parameters as multipart parts, in order: the
+ * parameter's sample as text, a `type: file` parameter as a placeholder, and
+ * `required: false` disabled (the urlencoded rule).
+ */
+function buildSwaggerMultipart(
+  params: ParamInfo[],
+  warnings: SchemaImportWarning[],
+  location: string,
+  refs: Refs
+): BuiltBody {
+  const parts: MultipartTextPart[] = []
+  for (const p of params) {
+    if (p.in !== 'formData') continue
+    const isFile = p.type === 'file'
+    const value = isFile ? '' : paramValue(p, refs)
+    pushPart(
+      parts,
+      { name: p.name, value, isFile, disabled: p.required === false },
+      warnings,
+      location
+    )
+  }
+  return multipartBody(parts)
+}
+
 function buildSwaggerBody(
   params: ParamInfo[],
   consumes: string[] | undefined,
   warnings: SchemaImportWarning[],
   location: string,
   refs: Refs
-): { contentType?: string; bodyType?: BodyType; bodyText?: string; formFields?: KeyValuePair[] } {
+): BuiltBody {
   const bodyParam = params.find((p) => p.in === 'body')
   const hasForm = params.some((p) => p.in === 'formData')
   const contentType =
     (consumes && consumes[0]) ??
     (bodyParam ? 'application/json' : hasForm ? 'application/x-www-form-urlencoded' : undefined)
+
+  // Multipart when the operation sends it first, or when a `type: file`
+  // parameter needs it (Swagger 2.0) and the declared consumers allow it.
+  const hasFile = params.some((p) => p.in === 'formData' && p.type === 'file')
+  const declared = Array.isArray(consumes) ? consumes : []
+  if (
+    hasForm &&
+    (isMultipartFormData(contentType) ||
+      (hasFile && (declared.length === 0 || declared.some((c) => isMultipartFormData(c)))))
+  ) {
+    return buildSwaggerMultipart(params, warnings, location, refs)
+  }
 
   if (hasForm && (contentType === 'application/x-www-form-urlencoded' || !contentType)) {
     return {
@@ -460,7 +619,7 @@ function buildSwaggerBody(
   if (hasForm) {
     warnings.push({
       kind: 'missing-example',
-      message: 'multipart/form-data not fully supported',
+      message: `formData parameters sent as ${contentType} are not supported; using an empty raw body`,
       location
     })
     return { contentType, bodyType: 'raw', bodyText: '' }
@@ -580,6 +739,7 @@ function buildOperation(args: {
   let bodyType: BodyType = 'none'
   let body = ''
   let formFields: KeyValuePair[] = []
+  let multipartParts: MultipartPart[] | undefined
   let contentType: string | undefined
 
   if (isSwagger) {
@@ -589,6 +749,7 @@ function buildOperation(args: {
       bodyType = b.bodyType
       body = b.bodyText ?? ''
       formFields = b.formFields ?? []
+      multipartParts = b.multipartParts
       contentType = b.contentType
     }
   } else {
@@ -597,6 +758,7 @@ function buildOperation(args: {
       bodyType = b.bodyType
       body = b.bodyText ?? ''
       formFields = b.formFields ?? []
+      multipartParts = b.multipartParts
       contentType = b.contentType
     }
   }
@@ -661,7 +823,8 @@ function buildOperation(args: {
     rawSubtype,
     body,
     formFields,
-    auth
+    auth,
+    ...(multipartParts && { multipartParts })
   }
 
   const request: HttpRequest = {
@@ -669,7 +832,8 @@ function buildOperation(args: {
     url: fullUrl,
     headers: headerRecord,
     body: body || undefined,
-    formFields: bodyType === 'x-www-form-urlencoded' ? formFields : undefined
+    formFields: bodyType === 'x-www-form-urlencoded' ? formFields : undefined,
+    ...(multipartParts && { bodyType, multipartParts })
   }
 
   const summary = op['summary'] as string | undefined

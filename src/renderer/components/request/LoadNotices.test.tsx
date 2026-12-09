@@ -98,6 +98,21 @@ describe('LoadNotices', () => {
     expect(notice.textContent).toContain('request.unreadableFile.detail')
   })
 
+  it('says the file could not be read when the read itself failed (ISS-0186)', () => {
+    const el = render({ request: DEFAULT_REQUEST_STATE, unreadable: true, readError: true })
+    const notices = el.querySelectorAll('[data-notice="unreadable-file"]')
+    expect(notices).toHaveLength(1)
+    expect(notices[0].getAttribute('role')).toBe('status')
+    expect(notices[0].textContent).toContain('request.readErrorFile.title')
+    expect(notices[0].textContent).toContain('request.readErrorFile.detail')
+    expect(notices[0].textContent).not.toContain('request.unreadableFile.title')
+  })
+
+  it('shows no notice for a read error flag without the unreadable flag', () => {
+    const el = render({ request: DEFAULT_REQUEST_STATE, unreadable: false, readError: true })
+    expect(el.querySelector('[data-notice="unreadable-file"]')).toBeNull()
+  })
+
   it('shows no unreadable-file notice for a file that loaded', () => {
     const el = render({ request: DEFAULT_REQUEST_STATE, unreadable: false })
     expect(el.querySelector('[data-notice="unreadable-file"]')).toBeNull()

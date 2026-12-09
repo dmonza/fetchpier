@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { reconcileContentChange, removedFlagChanges } from './tab-reconcile'
+import {
+  reconcileContentChange,
+  reconcileUnreadableChange,
+  removedFlagChanges
+} from './tab-reconcile'
 
 describe('reconcileContentChange', () => {
   it('skips a lazy tab that was never loaded (no baseline)', () => {
@@ -33,6 +37,27 @@ describe('reconcileContentChange', () => {
     expect(reconcileContentChange({ cleanHash: 'h1', newHash: 'h2', isDirty: true })).toBe(
       'conflict'
     )
+  })
+})
+
+// ISS-0185: another tool rewrote the file with content but no readable request.
+describe('reconcileUnreadableChange', () => {
+  it('skips a lazy tab that was never loaded (it parses fresh on activation)', () => {
+    expect(reconcileUnreadableChange({ cleanHash: undefined, isDirty: false })).toBe('skip')
+  })
+
+  it('leaves a tab already flagged unreadable as it is', () => {
+    expect(
+      reconcileUnreadableChange({ cleanHash: undefined, isDirty: false, unreadable: true })
+    ).toBe('noop')
+  })
+
+  it('flags a conflict on a modified tab, so a save cannot overwrite the content', () => {
+    expect(reconcileUnreadableChange({ cleanHash: 'h1', isDirty: true })).toBe('conflict')
+  })
+
+  it('reloads a clean tab (the reload takes the unreadable branch)', () => {
+    expect(reconcileUnreadableChange({ cleanHash: 'h1', isDirty: false })).toBe('reload')
   })
 })
 

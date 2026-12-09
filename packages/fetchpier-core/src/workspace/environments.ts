@@ -486,6 +486,7 @@ export async function listEnvironmentsWithErrors(
 ): Promise<{ environments: Environment[]; unreadable: UnreadableEnvironment[] }> {
   const envs: Environment[] = []
   const unreadable: UnreadableEnvironment[] = []
+  const withoutConfig: string[] = []
   for (const folder of await readEnvFolderNames(workspacePath)) {
     let env: Environment
     const file = envConfigPath(workspacePath, folder)
@@ -494,6 +495,8 @@ export async function listEnvironmentsWithErrors(
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
         unreadable.push({ folder, file, reason: describeError(err) })
+      } else {
+        withoutConfig.push(folder)
       }
       continue // Skip folders without a readable config.json.
     }
@@ -508,7 +511,72 @@ export async function listEnvironmentsWithErrors(
     }
     envs.push(env)
   }
+  // After the scan: the owner lookup needs every listed environment.
+  for (const folder of withoutConfig) {
+    await adoptPulledRenameState(workspacePath, folder, envs)
+  }
   return { environments: envs, unreadable }
+}
+
+/** File of the cookie jar inside `.state/`; the only state file that records its environment id. */
+const ENV_COOKIES_FILE = 'cookies.json'
+
+/**
+ * Carry the `.state/` a pulled rename left behind to the environment it belongs
+ * to (ISS-0199). Version control moves the tracked `config.json` to the new
+ * folder and leaves the ignored `.state/` in the old one, which is then a
+ * leftover (see {@link classifyEnvFolder}); the cookie jar and the local values
+ * resolve by id, so they would read the new, state-less folder.
+ *
+ * Moves only when every link is proven: the folder holds nothing but a real
+ * `.state/` directory (never a link: one can be committed despite the
+ * directory-only ignore, and moving it would point the environment's state
+ * elsewhere), with a regular `cookies.json` whose `environmentId` is the id of
+ * **exactly one** listed environment, whose folder has no `.state/` at all.
+ * Then one {@link renameWithRetry} moves it, exactly what an in-app rename does,
+ * and the emptied folder is removed. In every other case nothing is touched.
+ *
+ * Best-effort, like the display-name repair: any failure (a concurrent listing
+ * that moved it first, a target that appeared meanwhile, permissions) leaves
+ * both folders as they are and never fails the listing. Leaving it loses
+ * nothing: the state stays where it was.
+ */
+async function adoptPulledRenameState(
+  workspacePath: string,
+  folder: string,
+  envs: Environment[]
+): Promise<void> {
+  try {
+    const dir = resolveInsideWorkspace(workspacePath, envFolderPath(workspacePath, folder))
+    const entries = await fs.readdir(dir)
+    if (entries.length !== 1 || entries[0] !== ENV_STATE_DIR) return
+    const state = join(dir, ENV_STATE_DIR)
+    if (!(await fs.lstat(state)).isDirectory()) return
+    const jarFile = join(state, ENV_COOKIES_FILE)
+    if (!(await fs.lstat(jarFile)).isFile()) return
+    const jar: unknown = JSON.parse(await fs.readFile(jarFile, 'utf-8'))
+    const id =
+      jar && typeof jar === 'object' && !Array.isArray(jar)
+        ? (jar as { environmentId?: unknown }).environmentId
+        : undefined
+    if (typeof id !== 'string' || id === '') return
+    const owners = envs.filter((e) => e.id === id)
+    if (owners.length !== 1) return
+    const target = join(
+      resolveInsideWorkspace(workspacePath, envFolderPath(workspacePath, owners[0].folder)),
+      ENV_STATE_DIR
+    )
+    try {
+      await fs.lstat(target)
+      return // The environment already has its own state here: leave both.
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return
+    }
+    await renameWithRetry(state, target)
+    await fs.rmdir(dir).catch(() => undefined)
+  } catch {
+    // Best-effort: the leftover stays as it was.
+  }
 }
 
 /**

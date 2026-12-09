@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { importOpenApi } from './openapi'
+import { serializeRequest } from '@shared/lib/http-serializer'
+import { parseHttpFile } from '../../requests/parser'
+import type { MultipartPart } from '@shared/types'
 
 const PETSTORE_V3 = `
 openapi: 3.0.0
@@ -1460,5 +1463,363 @@ describe('importOpenApi — base URL resolution (ISS-0098)', () => {
       expect(url).toBe('http://pets.example.com/v2/reports')
       expect(warnings).toEqual([])
     })
+  })
+})
+
+describe('importOpenApi — multipart/form-data bodies (ISS-0190)', () => {
+  /** The parts as the editor model holds them, without the UI-local ids. */
+  function shape(parts: MultipartPart[] | undefined) {
+    return (parts ?? []).map((p) => ({
+      kind: p.kind,
+      name: p.name,
+      value: p.kind === 'text' ? p.value : undefined,
+      contentType: p.contentType,
+      disabled: p.disabled ?? false
+    }))
+  }
+
+  const text = (name: string, value: string, extra: Partial<MultipartPart> = {}) => ({
+    kind: 'text',
+    name,
+    value,
+    contentType: undefined,
+    disabled: false,
+    ...extra
+  })
+
+  function oas3Upload(media: Doc, components: Doc = {}, mediaType = 'multipart/form-data') {
+    return importOpenApi(
+      v3(
+        {
+          '/upload': {
+            post: {
+              operationId: 'upload',
+              requestBody: { content: { [mediaType]: media } },
+              responses: ok
+            }
+          }
+        },
+        components
+      )
+    )
+  }
+
+  function swagger2Upload(parameters: unknown[], consumes?: string[]) {
+    return importOpenApi(
+      JSON.stringify({
+        swagger: '2.0',
+        info: { title: 'S', version: '1' },
+        host: 'api.example.com',
+        paths: {
+          '/upload': {
+            post: {
+              operationId: 'upload',
+              ...(consumes && { consumes }),
+              parameters,
+              responses: ok
+            }
+          }
+        }
+      })
+    )
+  }
+
+  const placeholders = (r: Imported) =>
+    r.warnings.filter((w) => w.kind === 'body-binary-placeholder')
+
+  it('OAS 3: one part per property, a binary property as a disabled empty part with a warning, no Content-Type row (issue Example)', async () => {
+    const r = await oas3Upload({
+      schema: {
+        type: 'object',
+        properties: { name: { type: 'string' }, file: { type: 'string', format: 'binary' } }
+      }
+    })
+    const state = op(r, 'upload').editorState
+    expect(state.bodyType).toBe('multipart-form')
+    expect(state.body).toBe('')
+    expect(shape(state.multipartParts)).toEqual([
+      text('name', 'string'),
+      text('file', '', { disabled: true })
+    ])
+    expect(state.headers.some((h) => h.key.toLowerCase() === 'content-type')).toBe(false)
+    expect(op(r, 'upload').request.headers).toEqual({})
+    expect(op(r, 'upload').request.bodyType).toBe('multipart-form')
+    expect(r.warnings.some((w) => w.kind === 'missing-example')).toBe(false)
+    const warned = placeholders(r)
+    expect(warned).toHaveLength(1)
+    expect(warned[0].message).toContain('"file"')
+    expect(warned[0].location).toBe('POST /upload')
+  })
+
+  it('OAS 3: text parts take the generated sample (example, default, enum, format, typed, JSON for objects and arrays)', async () => {
+    const r = await oas3Upload({
+      schema: {
+        type: 'object',
+        properties: {
+          ex: { type: 'string', example: 'Ada' },
+          def: { type: 'integer', default: 7 },
+          en: { type: 'string', enum: ['a', 'b'] },
+          when: { type: 'string', format: 'date' },
+          n: { type: 'number' },
+          flag: { type: 'boolean' },
+          meta: { type: 'object', properties: { k: { type: 'string' } } },
+          tags: { type: 'array', items: { type: 'string' } },
+          nil: { type: 'null' }
+        }
+      }
+    })
+    expect(shape(op(r, 'upload').editorState.multipartParts).map((p) => [p.name, p.value])).toEqual(
+      [
+        ['ex', 'Ada'],
+        ['def', '7'],
+        ['en', 'a'],
+        ['when', '2026-01-01'],
+        ['n', '0'],
+        ['flag', 'false'],
+        ['meta', '{"k":"string"}'],
+        ['tags', '["string"]'],
+        ['nil', '']
+      ]
+    )
+    expect(placeholders(r)).toEqual([])
+  })
+
+  it('OAS 3: keeps encoding.<prop>.contentType (first of a list, never a wildcard or a line break)', async () => {
+    const r = await oas3Upload({
+      schema: {
+        type: 'object',
+        properties: {
+          meta: { type: 'object' },
+          avatar: { type: 'string', format: 'binary' },
+          pics: { type: 'string', format: 'binary' },
+          any: { type: 'string', format: 'binary' },
+          bad: { type: 'string' },
+          plain: { type: 'string' }
+        }
+      },
+      encoding: {
+        meta: { contentType: 'application/json' },
+        avatar: { contentType: 'image/png' },
+        pics: { contentType: ' image/png , image/jpeg' },
+        any: { contentType: 'image/*' },
+        bad: { contentType: 'text/plain\r\n# @multipart-part name=z type=text' },
+        plain: { contentType: 42 }
+      }
+    })
+    expect(
+      shape(op(r, 'upload').editorState.multipartParts).map((p) => [p.name, p.contentType])
+    ).toEqual([
+      ['meta', 'application/json'],
+      ['avatar', 'image/png'],
+      ['pics', 'image/png'],
+      ['any', undefined],
+      ['bad', undefined],
+      ['plain', undefined]
+    ])
+  })
+
+  it('OAS 3: an array of binaries and an OAS 3.1 contentMediaType field are file placeholders too', async () => {
+    const r = await oas3Upload({
+      schema: {
+        type: 'object',
+        properties: {
+          files: { type: 'array', items: { type: 'string', format: 'binary' } },
+          image: { type: 'string', contentMediaType: 'image/png' },
+          note: { type: 'string' }
+        }
+      }
+    })
+    expect(shape(op(r, 'upload').editorState.multipartParts)).toEqual([
+      text('files', '', { disabled: true }),
+      text('image', '', { disabled: true }),
+      text('note', 'string')
+    ])
+    expect(placeholders(r).map((w) => w.message.match(/"([^"]+)"/)?.[1])).toEqual([
+      'files',
+      'image'
+    ])
+  })
+
+  it('OAS 3: resolves $refs in the schema, the properties and array items; an unresolvable property takes the marker', async () => {
+    const r = await oas3Upload(
+      {
+        schema: schemaRef('Upload')
+      },
+      {
+        schemas: {
+          Upload: {
+            type: 'object',
+            properties: {
+              owner: schemaRef('Owner'),
+              blob: schemaRef('Blob'),
+              blobs: { type: 'array', items: schemaRef('Blob') },
+              missing: schemaRef('Nope')
+            }
+          },
+          Owner: { type: 'string', example: 'me' },
+          Blob: { type: 'string', format: 'binary' }
+        }
+      }
+    )
+    const parts = shape(op(r, 'upload').editorState.multipartParts)
+    expect(parts.map((p) => [p.name, p.value, p.disabled])).toEqual([
+      ['owner', 'me', false],
+      ['blob', '', true],
+      ['blobs', '', true],
+      ['missing', expect.stringContaining('#/components/schemas/Nope'), false]
+    ])
+    expect(unresolved(r)).toHaveLength(1)
+  })
+
+  it('OAS 3: a property name with a line break is skipped with a warning; the other parts import', async () => {
+    const r = await oas3Upload({
+      schema: { type: 'object', properties: { 'a\nb': { type: 'string' }, ok: { type: 'string' } } }
+    })
+    expect(shape(op(r, 'upload').editorState.multipartParts).map((p) => p.name)).toEqual(['ok'])
+    const skipped = r.warnings.filter((w) => w.kind === 'other' && w.location === 'POST /upload')
+    expect(skipped).toHaveLength(1)
+    expect(skipped[0].message).toContain('line break')
+  })
+
+  it('OAS 3: a schema with no properties (or none at all) is a multipart body with no parts', async () => {
+    for (const media of [{}, { schema: { type: 'object' } }]) {
+      const r = await oas3Upload(media)
+      const state = op(r, 'upload').editorState
+      expect(state.bodyType).toBe('multipart-form')
+      expect(state.multipartParts).toEqual([])
+      expect(state.headers).toEqual([])
+    }
+  })
+
+  it('OAS 3: a multipart media type with parameters is still multipart', async () => {
+    const r = await oas3Upload(
+      { schema: { type: 'object', properties: { a: { type: 'string' } } } },
+      {},
+      'Multipart/Form-Data; charset=utf-8'
+    )
+    expect(op(r, 'upload').editorState.bodyType).toBe('multipart-form')
+    expect(op(r, 'upload').editorState.headers).toEqual([])
+  })
+
+  it('OAS 3: JSON and urlencoded still win over multipart when offered together', async () => {
+    const r = await oas3Upload({ schema: { type: 'object' } })
+    expect(op(r, 'upload').editorState.bodyType).toBe('multipart-form')
+    const both = await importOpenApi(
+      v3({
+        '/upload': {
+          post: {
+            operationId: 'upload',
+            requestBody: {
+              content: {
+                'multipart/form-data': { schema: { type: 'object' } },
+                'application/x-www-form-urlencoded': {
+                  schema: { type: 'object', properties: { a: { type: 'string' } } }
+                }
+              }
+            },
+            responses: ok
+          }
+        }
+      })
+    )
+    expect(op(both, 'upload').editorState.bodyType).toBe('x-www-form-urlencoded')
+  })
+
+  it('Swagger 2.0: formData with a multipart consumer → parts; type file → placeholder; required: false → disabled', async () => {
+    const r = await swagger2Upload(
+      [
+        { name: 'name', in: 'formData', type: 'string', required: true, default: 'Ada' },
+        { name: 'age', in: 'formData', type: 'integer' },
+        { name: 'note', in: 'formData', type: 'string', required: false },
+        { name: 'file', in: 'formData', type: 'file', required: true },
+        { name: 'q', in: 'query', type: 'string' }
+      ],
+      ['multipart/form-data']
+    )
+    const state = op(r, 'upload').editorState
+    expect(state.bodyType).toBe('multipart-form')
+    expect(shape(state.multipartParts)).toEqual([
+      text('name', 'Ada'),
+      text('age', '0'),
+      text('note', 'string', { disabled: true }),
+      text('file', '', { disabled: true })
+    ])
+    expect(state.headers.some((h) => h.key.toLowerCase() === 'content-type')).toBe(false)
+    expect(r.warnings.some((w) => w.kind === 'missing-example')).toBe(false)
+    expect(placeholders(r)).toHaveLength(1)
+    expect(placeholders(r)[0].message).toContain('"file"')
+  })
+
+  it('Swagger 2.0: a file parameter makes the body multipart when consumes is absent or lists multipart', async () => {
+    const params = [
+      { name: 'title', in: 'formData', type: 'string' },
+      { name: 'doc', in: 'formData', type: 'file' }
+    ]
+    for (const consumes of [
+      undefined,
+      ['application/x-www-form-urlencoded', 'multipart/form-data']
+    ]) {
+      const r = await swagger2Upload(params, consumes)
+      const state = op(r, 'upload').editorState
+      expect(state.bodyType).toBe('multipart-form')
+      expect(state.multipartParts?.map((p) => p.name)).toEqual(['title', 'doc'])
+      expect(state.headers).toEqual([])
+    }
+  })
+
+  it('Swagger 2.0: formData without a file and no multipart consumer stays urlencoded', async () => {
+    const r = await swagger2Upload([{ name: 'title', in: 'formData', type: 'string' }])
+    expect(op(r, 'upload').editorState.bodyType).toBe('x-www-form-urlencoded')
+    const declared = await swagger2Upload(
+      [
+        { name: 'title', in: 'formData', type: 'string' },
+        { name: 'doc', in: 'formData', type: 'file' }
+      ],
+      ['application/x-www-form-urlencoded']
+    )
+    expect(op(declared, 'upload').editorState.bodyType).toBe('x-www-form-urlencoded')
+  })
+
+  it('Swagger 2.0: a parameter name with a line break is skipped with a warning', async () => {
+    const r = await swagger2Upload(
+      [
+        { name: 'a\r\nb', in: 'formData', type: 'string' },
+        { name: 'ok', in: 'formData', type: 'string' }
+      ],
+      ['multipart/form-data']
+    )
+    expect(op(r, 'upload').editorState.multipartParts?.map((p) => p.name)).toEqual(['ok'])
+    expect(r.warnings.filter((w) => w.kind === 'other')).toHaveLength(1)
+  })
+
+  it('round-trips through the .http file: same parts, no raw body, no manual multipart header', async () => {
+    const oas = await oas3Upload({
+      schema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', example: 'say "hi"' },
+          bio: { type: 'string', example: 'line one\nline two' },
+          meta: { type: 'object', properties: { k: { type: 'integer' } } },
+          file: { type: 'string', format: 'binary' }
+        }
+      },
+      encoding: { meta: { contentType: 'application/json' } }
+    })
+    const swagger = await swagger2Upload(
+      [
+        { name: 'title', in: 'formData', type: 'string', required: false },
+        { name: 'doc', in: 'formData', type: 'file' }
+      ],
+      ['multipart/form-data']
+    )
+    for (const r of [oas, swagger]) {
+      const state = op(r, 'upload').editorState
+      const written = serializeRequest(state)
+      expect(written).not.toContain('@rawSubtype')
+      expect(written).not.toMatch(/^Content-Type: multipart\/form-data$/m)
+      const loaded = parseHttpFile(written).requests[0]
+      expect(loaded.bodyType).toBe('multipart-form')
+      expect(shape(loaded.multipartParts)).toEqual(shape(state.multipartParts))
+    }
   })
 })

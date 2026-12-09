@@ -230,6 +230,10 @@
       "title": "Este archivo no tiene un request que se pueda leer",
       "detail": "El guardado está desactivado para no sobrescribir el archivo. Corregilo en otro editor; esta pestaña lo carga cuando tenga un request."
     },
+    "readErrorFile": {
+      "title": "No se pudo leer este archivo",
+      "detail": "Puede que otro programa lo esté usando, o que tus permisos no permitan abrirlo. El guardado está desactivado para no sobrescribir el archivo. Cerrá esta pestaña y volvé a abrir el archivo para reintentar; la pestaña también lo carga cuando el archivo cambie."
+    },
     "invalidBinaryRef": {
       "title": "La referencia al archivo adjunto no es válida",
       "detail": "El request no se va a enviar hasta que vuelvas a adjuntar el archivo. Al guardar se conserva la referencia tal como está: {{ref}}"

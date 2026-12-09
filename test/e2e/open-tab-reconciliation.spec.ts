@@ -17,7 +17,9 @@ import { launchApp, closeApp, type ElectronAppContext } from './helpers/electron
 // (external edit reload, clean), FR-05 (external edit conflict, modified), FR-06
 // (external removal flag + deliberate re-persist), FR-08 (a file with no readable
 // request is never saved over; an external fix loads it), FR-09 (a reload while the URL
-// bar has focus shows the new URL; typing edits it, ISS-0182). FR-01 (rename follows) lives in
+// bar has focus shows the new URL; typing edits it, ISS-0182), FR-10 (an external rewrite with
+// no readable request flags a modified tab, ISS-0185), FR-11 (a file that cannot be read on
+// first open is never saved over; reopening loads it, ISS-0186). FR-01 (rename follows) lives in
 // computed-dirty-guards.spec.ts next to the guard regressions.
 
 const REQUEST = 'get-httpbin'
@@ -246,5 +248,81 @@ test.describe('REQ open-tab-file-reconciliation — tabs follow their file', () 
     await expect
       .poll(() => fs.readFile(file, 'utf-8'), { timeout: 8_000 })
       .toContain('GET {{baseUrl}}/anything2\n')
+  })
+
+  test('FR-10: an external rewrite with no readable request flags a modified tab; a save leaves the file', async () => {
+    ctx = await launchApp({ fixture: 'default', autoOpen: true })
+    const page = ctx.window
+    const file = reqPath(ctx, `${REQUEST}.http`)
+
+    await openPermanent(page, REQUEST)
+    await dirtyViaBody(page)
+
+    // Another tool rewrites the file with content that holds no request (ISS-0185).
+    const draft = '# work in progress\nFOO\nX-Trace: 1\n'
+    await fs.writeFile(file, draft, 'utf-8')
+
+    const banner = page.getByText('This file changed on disk', { exact: true })
+    await expect(banner).toBeVisible({ timeout: 10_000 })
+
+    // An explicit save does not write over the other tool's content.
+    await saveActiveTab(page)
+    // A refused save has no completion signal; give a write time to land.
+    await page.waitForTimeout(500)
+    expect(await fs.readFile(file, 'utf-8')).toBe(draft)
+
+    // Reload adopts the on-disk version: the tab shows the unreadable-file notice.
+    await page.getByRole('button', { name: 'Reload from disk', exact: true }).click()
+    await expect(banner).toHaveCount(0, { timeout: 10_000 })
+    await expect(
+      page.getByText('This file has no request that can be read', { exact: true })
+    ).toBeVisible()
+  })
+
+  test('FR-11: a file that cannot be read on first open is never saved over; reopening it once readable loads it', async () => {
+    // Read permission is the portable way to make the read fail; root reads anyway,
+    // and Windows has no mode bits (a lock is the same rejection path there).
+    test.skip(
+      process.platform === 'win32' || process.getuid?.() === 0,
+      'needs POSIX permissions and a non-root user'
+    )
+    ctx = await launchApp({ fixture: 'default', autoOpen: true })
+    const page = ctx.window
+
+    const name = 'locked-draft'
+    const file = reqPath(ctx, `${name}.http`)
+    const original =
+      '# @id 1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\nGET {{baseUrl}}/headers\nX-Trace: 1\n'
+    await fs.writeFile(file, original, 'utf-8')
+    await fs.chmod(file, 0o000)
+
+    try {
+      await openPermanent(page, name)
+      const notice = page.getByText('This file could not be read', { exact: true })
+      await expect(notice).toBeVisible({ timeout: 10_000 })
+
+      // An edit and an explicit save leave the file as it was.
+      const url = page.getByPlaceholder('Enter URL...')
+      await url.fill('https://example.com/edited')
+      await url.blur()
+      await saveActiveTab(page)
+      // A refused save has no completion signal; give a write time to land.
+      await page.waitForTimeout(500)
+    } finally {
+      await fs.chmod(file, 0o644)
+    }
+    expect(await fs.readFile(file, 'utf-8')).toBe(original)
+
+    // Readable again: closing the tab (no prompt, it holds no baseline) and opening
+    // the file again loads it and the notice goes. The external-change retry is
+    // unit-tested in renderer/hooks/useFileSyncReconciliation; here the watcher
+    // already errored on the unreadable file (ISS-0395).
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+w' : 'Control+w')
+    await expect(tabTitle(page, name)).toHaveCount(0, { timeout: 10_000 })
+    await openPermanent(page, name)
+    await expect(page.getByPlaceholder('Enter URL...')).toHaveValue(/\/headers/, {
+      timeout: 10_000
+    })
+    await expect(page.getByText('This file could not be read', { exact: true })).toHaveCount(0)
   })
 })

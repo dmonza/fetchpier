@@ -10,6 +10,7 @@ export type LoadedTabFields = Pick<
   | 'normalizedOnLoad'
   | 'loadWarnings'
   | 'unreadableOnLoad'
+  | 'readErrorOnLoad'
 >
 
 /**
@@ -17,7 +18,7 @@ export type LoadedTabFields = Pick<
  * that (re)loads a file into an open tab: first open, reload from disk, and an
  * external change. The editor edits the first request, so only that request's
  * load warnings and normalization mark apply; the tail is re-emitted verbatim.
- * A load that yields a request clears the unreadable mark. `null` when the file
+ * A load that yields a request clears the unreadable and read-error marks. `null` when the file
  * holds no request.
  */
 export function loadedTabFields(
@@ -33,7 +34,8 @@ export function loadedTabFields(
     tail: parsed.tail,
     normalizedOnLoad: first.normalizedOnLoad,
     loadWarnings: first.loadWarnings,
-    unreadableOnLoad: false
+    unreadableOnLoad: false,
+    readErrorOnLoad: false
   }
 }
 

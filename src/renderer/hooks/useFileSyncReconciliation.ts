@@ -2,10 +2,15 @@ import { useEffect } from 'react'
 import { hashString } from '@shared/lib/hash'
 import { useRequestStore } from '../stores/request'
 import { computeTabDirty, serializeTab } from '../lib/tab-dirty'
-import { reconcileContentChange, removedFlagChanges } from '../lib/tab-reconcile'
+import {
+  reconcileContentChange,
+  reconcileUnreadableChange,
+  removedFlagChanges
+} from '../lib/tab-reconcile'
 import { collectAllPaths } from '../lib/tree-paths'
 import { isRepointing } from '../lib/repoint-guard'
-import { loadedTabFields } from '../lib/loaded-tab'
+import { isUnreadableFile, loadedTabFields } from '../lib/loaded-tab'
+import { applyReloadFromDisk } from '../lib/reload-from-disk'
 import type { WorkspaceTree } from '../../shared/types'
 
 /**
@@ -19,6 +24,8 @@ import type { WorkspaceTree } from '../../shared/types'
  *  - a single content-change signal (`onFileChanged`) → reload a clean tab to the
  *    new on-disk content, or flag a conflict on a modified one (never a silent
  *    overwrite). The app's own writes are suppressed by a baseline-hash compare.
+ *    Content with no readable request is handled the same way (a clean tab is
+ *    flagged unreadable, a modified one conflict); a blank file is ignored.
  *
  * In-app rename/move re-points its tabs synchronously (see `repointTabs`) and
  * registers the paths with the repoint guard, so a self-initiated move never
@@ -49,10 +56,31 @@ export function useFileSyncReconciliation(): void {
       void window.api.request
         .parseFile(filePath)
         .then((parsed) => {
-          if (parsed.requests.length === 0) return
-
           // Re-read the live tabs — they may have changed during the async parse.
           const { tabs: live, updateTab, markClean } = useRequestStore.getState()
+
+          if (parsed.requests.length === 0) {
+            // A blank file holds nothing a save could destroy: left as before.
+            if (!isUnreadableFile(parsed)) return
+            // ISS-0185: content with no readable request. A modified tab is
+            // flagged conflict (a save would overwrite it); a clean tab takes the
+            // reload's unreadable branch, as a first open of this file would.
+            for (const tab of live.filter((t) => t.filePath === filePath)) {
+              const action = reconcileUnreadableChange({
+                cleanHash: tab.cleanHash,
+                isDirty: computeTabDirty(tab),
+                unreadable: tab.unreadableOnLoad
+              })
+              if (action === 'reload') applyReloadFromDisk(tab.id, parsed)
+              else if (action === 'conflict') updateTab(tab.id, { conflict: true })
+              // ISS-0186: a tab whose file could not be read on first open now
+              // reads it, with no request: the notice says so instead of the
+              // read error. Its request and edits are left as they are.
+              else if (tab.readErrorOnLoad) updateTab(tab.id, { readErrorOnLoad: false })
+            }
+            return
+          }
+
           for (const tab of live.filter((t) => t.filePath === filePath)) {
             const loaded = loadedTabFields(parsed, tab.requestId)
             if (!loaded) continue

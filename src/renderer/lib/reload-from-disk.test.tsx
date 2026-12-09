@@ -108,4 +108,18 @@ describe('Reload of an unreadable file, then the unsaved-edit guard (ISS-0053)',
     expect(tab.isDirty).toBe(false)
     expect(tab.request.url).toBe('')
   })
+
+  it('shows the no-request notice, not a read error, on a tab that had one (ISS-0186)', () => {
+    useRequestStore.setState({
+      tabs: [{ ...conflictedTab(), readErrorOnLoad: true }],
+      activeTabId: 't1',
+      mruIds: ['t1']
+    })
+
+    applyReloadFromDisk('t1', unreadable)
+
+    const tab = useRequestStore.getState().tabs[0]
+    expect(tab.unreadableOnLoad).toBe(true)
+    expect(tab.readErrorOnLoad).toBe(false)
+  })
 })

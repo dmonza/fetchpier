@@ -8,6 +8,11 @@ interface LoadNoticesProps {
   loadWarnings?: string[]
   /** The file loaded with no readable request (`Tab.unreadableOnLoad`). */
   unreadable?: boolean
+  /**
+   * With `unreadable`: the file could not be read at all (`Tab.readErrorOnLoad`),
+   * so the notice says that instead of "no request that can be read".
+   */
+  readError?: boolean
 }
 
 /**
@@ -21,11 +26,14 @@ interface LoadNoticesProps {
  *   until a file is attached again. Shown while binary mode has no valid file.
  * - **A file with no readable request** — the editor holds none of its content,
  *   so a save is refused rather than overwrite it. Shown until a load reads it.
+ *   When the file could not be read at all (`readError`), the same notice says
+ *   so and how to try again.
  */
 export function LoadNotices({
   request,
   loadWarnings,
-  unreadable
+  unreadable,
+  readError
 }: LoadNoticesProps): React.JSX.Element | null {
   const { t } = useTranslation()
   const pendingRef =
@@ -43,8 +51,12 @@ export function LoadNotices({
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="min-w-0 space-y-0.5">
-            <p className="font-medium">{t('request.unreadableFile.title')}</p>
-            <p className="text-destructive/90">{t('request.unreadableFile.detail')}</p>
+            <p className="font-medium">
+              {readError ? t('request.readErrorFile.title') : t('request.unreadableFile.title')}
+            </p>
+            <p className="text-destructive/90">
+              {readError ? t('request.readErrorFile.detail') : t('request.unreadableFile.detail')}
+            </p>
           </div>
         </div>
       )}

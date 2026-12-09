@@ -818,6 +818,15 @@ export interface Tab {
    * UI flag — never persisted to the session.
    */
   unreadableOnLoad?: boolean
+  /**
+   * Set with `unreadableOnLoad` when the backing file could not be read at all on
+   * first open (locked by another program, permission denied, another I/O
+   * error) rather than read with no request. Only picks the notice's copy; every
+   * save guard keys on `unreadableOnLoad`. Cleared by any load that yields a
+   * request and by a load that reads the file with no request. Transient UI
+   * flag — never persisted to the session.
+   */
+  readErrorOnLoad?: boolean
   /** Results of pre/post scripts executed alongside the last send */
   scriptResults?: ScriptResultsBundle
   /**

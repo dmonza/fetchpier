@@ -64,6 +64,10 @@ describe('loadedTabFields', () => {
   it('clears the unreadable mark on every load (ISS-0053)', () => {
     expect(loadedTabFields(file(), 'tab-id')?.unreadableOnLoad).toBe(false)
   })
+
+  it('clears the read-error mark on every load (ISS-0186)', () => {
+    expect(loadedTabFields(file(), 'tab-id')?.readErrorOnLoad).toBe(false)
+  })
 })
 
 describe('isUnreadableFile (ISS-0053)', () => {

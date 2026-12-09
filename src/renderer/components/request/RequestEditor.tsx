@@ -34,8 +34,8 @@ import { hashString } from '@shared/lib/hash'
 import { authEcho, isAuthQueryParam } from '@shared/lib/auth-echo'
 import { implicitDefaultHeaderEntries } from './implicit-headers'
 import { serializeTab } from '../../lib/tab-dirty'
-import { isUnreadableFile, loadedTabFields } from '../../lib/loaded-tab'
 import { applyReloadFromDisk } from '../../lib/reload-from-disk'
+import { loadTabFromFile } from '../../lib/load-tab-from-file'
 import { requestAfterSave } from '../../lib/request-after-save'
 import { LoadNotices } from './LoadNotices'
 import { buildHistoryEntry, viewerResponse } from '../../lib/send-result'
@@ -205,48 +205,9 @@ function RequestEditorInner(): React.JSX.Element {
 
     loadedTabsRef.current.add(activeTab.id)
 
-    window.api.request
-      .parseFile(activeTab.filePath)
-      .then((parsed) => {
-        // The request, the file's id (or the tab's own), the verbatim
-        // multi-request tail a save re-emits byte-for-byte, and the reasons the
-        // load leaves the tab modified: content a save normalizes away (stray
-        // line / relocated comment) and load warnings (a directive a save drops
-        // or rewrites).
-        const loaded = loadedTabFields(parsed, activeTab.requestId)
-        if (!loaded) {
-          // ISS-0053: the file has content but no request the editor can read.
-          // The tab holds none of it, so mark it: a save is refused and a notice
-          // says why. A blank file stays as before (nothing to overwrite).
-          if (isUnreadableFile(parsed)) updateTab(activeTab.id, { unreadableOnLoad: true })
-          return
-        }
-        const tabUpdates: Parameters<typeof updateTab>[1] = { ...loaded }
-
-        // Hydrate persisted UI state (active tab, response sub-tab, script phase)
-        // from the on-disk map. Only apply fields that exist; missing ones leave
-        // the tab to its current defaults.
-        const effectiveId = loaded.requestId
-        const uiState = effectiveId ? useUiStateStore.getState().get(effectiveId) : null
-        if (uiState) {
-          if (uiState.activeReqTab !== undefined) tabUpdates.activeReqTab = uiState.activeReqTab
-          if (uiState.activeResponseTab !== undefined)
-            tabUpdates.activeResponseTab = uiState.activeResponseTab
-          if (uiState.activeScriptPhase !== undefined)
-            tabUpdates.activeScriptPhase = uiState.activeScriptPhase
-        }
-
-        // REQ-0095: write the loaded content, then capture it as the clean baseline.
-        // markClean derives isDirty from the content — a freshly-loaded request is
-        // clean, except REQ-0086 leaves it dirty when a query parameter failed to
-        // decode (kept raw and flagged) so the user can fix-by-hand or save-to-drop;
-        // the persistent advisory banner below explains it.
-        updateTab(activeTab.id, tabUpdates)
-        markClean(activeTab.id)
-      })
-      .catch((err) => {
-        console.error('[RequestEditor] Failed to parse file:', err)
-      })
+    // First open: load the request and its baseline, or flag a file with no
+    // readable request (ISS-0053) or one that could not be read (ISS-0186).
+    void loadTabFromFile(activeTab)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab?.id, activeTab?.filePath, activeTab?.removedOnDisk, updateTab])
 
@@ -844,6 +805,7 @@ function RequestEditorInner(): React.JSX.Element {
           request={request}
           loadWarnings={activeTab.loadWarnings}
           unreadable={activeTab.unreadableOnLoad}
+          readError={activeTab.readErrorOnLoad}
         />
       )}
 

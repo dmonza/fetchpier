@@ -31,7 +31,8 @@ export function applyReloadFromDisk(tabId: string, parsed: ParsedHttpFile): void
         cleanHash: undefined,
         isDirty: false,
         conflict: false,
-        unreadableOnLoad: true
+        unreadableOnLoad: true,
+        readErrorOnLoad: false
       })
     }
     return

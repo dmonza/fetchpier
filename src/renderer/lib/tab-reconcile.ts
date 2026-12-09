@@ -41,6 +41,25 @@ export function reconcileContentChange(args: {
 }
 
 /**
+ * Decide how a tab responds when its file changes on disk to content with no
+ * readable request (`isUnreadableFile`; a blank file is not reconciled). There is
+ * no hash to compare: the app's own save always writes a request, so this is
+ * never a self-write. A modified tab is flagged `conflict`, so a save cannot
+ * overwrite that content; a clean tab is reloaded, which for such a file is the
+ * unreadable branch of `applyReloadFromDisk` (the state a first open leaves). A
+ * tab already flagged unreadable holds no baseline and cannot save: no-op.
+ */
+export function reconcileUnreadableChange(args: {
+  cleanHash: string | undefined
+  isDirty: boolean
+  unreadable?: boolean
+}): ContentReconcileAction {
+  if (args.unreadable) return 'noop'
+  if (args.cleanHash === undefined) return 'skip'
+  return args.isDirty ? 'conflict' : 'reload'
+}
+
+/**
  * Given the set of every request path currently present in the workspace tree,
  * compute which open tabs must flip their `removedOnDisk` flag. A file-backed tab
  * whose path is absent from the tree was moved/removed externally → flag it; one
