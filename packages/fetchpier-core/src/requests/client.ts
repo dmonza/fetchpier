@@ -667,7 +667,11 @@ interface ChainParts {
 
 function composeChain(base: Dispatcher, parts: ChainParts): Dispatcher {
   const { settings, cookies, router, authorization, observer, streamedBody } = parts
-  const maxRedirections = settings.followRedirects ? settings.maxRedirects : 0
+  // Defence in depth (ISS-0020): undici's redirect interceptor throws on every
+  // dispatch for a non-integer, so anything but an integer means "no redirects".
+  // The settings loader already falls back to the default for such a value.
+  const maxRedirections =
+    settings.followRedirects && Number.isInteger(settings.maxRedirects) ? settings.maxRedirects : 0
 
   // Order matters. `compose` applies left to right, and each interceptor wraps the
   // previous one — so the LAST entry is the outermost and runs first. The redirect

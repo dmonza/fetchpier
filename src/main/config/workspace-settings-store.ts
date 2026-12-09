@@ -2,7 +2,7 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { BrowserWindow } from 'electron'
 import { workspace } from '@fetchpier/core'
-import type { WorkspaceHttpSettings } from '../../shared/types'
+import type { HttpSettingInvalidWarning, WorkspaceHttpSettings } from '../../shared/types'
 
 // File I/O lives in `@fetchpier/core/workspace`, reached through the workspace
 // handle (`openWorkspace(path).settings`). This adapter adds the two pieces that
@@ -36,9 +36,24 @@ export async function loadHttpSettings(workspacePath: string): Promise<Workspace
   // Stamp before reading: a write that lands during the read makes the next
   // check miss instead of pinning stale content under the new stamp.
   const stamp = settingsFileStamp(workspacePath)
-  const settings = await workspace.openWorkspace(workspacePath).settings.load()
+  const { settings, warnings } = await workspace.openWorkspace(workspacePath).settings.loadChecked()
+  if (warnings.length > 0) settingsWarnings.set(settings, warnings)
   cached = { workspacePath, stamp, settings }
   return settings
+}
+
+/**
+ * The `HTTP_SETTING_INVALID` advisories of a loaded settings object: the `http`
+ * fields of `.fetchpier/settings.json` that were replaced by their defaults.
+ * Keyed by the object itself, so a caller always gets the advisories of the
+ * settings it is using, never another load's. Empty for anything else.
+ */
+const settingsWarnings = new WeakMap<WorkspaceHttpSettings, HttpSettingInvalidWarning[]>()
+
+export function httpSettingsWarningsFor(
+  settings: WorkspaceHttpSettings
+): HttpSettingInvalidWarning[] {
+  return settingsWarnings.get(settings) ?? []
 }
 
 /**
@@ -60,6 +75,17 @@ function validatePartial(partial: Partial<WorkspaceHttpSettings>): void {
     }
   }
   if (partial.findings !== undefined) validateFindingsPatch(partial.findings)
+  // The plain http fields, with the rules the loader applies (ISS-0020).
+  const [invalid] = workspace.sanitizeHttpSettings({
+    httpVersion: partial.httpVersion,
+    verifySsl: partial.verifySsl,
+    followRedirects: partial.followRedirects,
+    maxRedirects: partial.maxRedirects,
+    followAuthorizationOnRedirect: partial.followAuthorizationOnRedirect,
+    encodeUrl: partial.encodeUrl,
+    disableCookieJar: partial.disableCookieJar
+  }).warnings
+  if (invalid) throw new Error(`${invalid.field}: invalid value`)
 }
 
 /**

@@ -16,6 +16,9 @@ export * from './create'
 export * from './defaults'
 export { ENV_CONFIG_FILE, readEnvFile } from './environments'
 export { openWorkspace } from './handle'
+// Pure validation of an `http` block (no I/O): the desktop adapter also applies
+// it to the patches the renderer sends.
+export { sanitizeHttpSettings, type CheckedHttpSettings } from './settings-store'
 export type {
   Workspace,
   WorkspaceSettingsOps,

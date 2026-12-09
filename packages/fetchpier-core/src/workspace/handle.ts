@@ -83,7 +83,13 @@ import {
 import * as history from './history'
 import { resolveInsideWorkspace } from './safe-path'
 import { readManifest, secretsManifestPath, writeManifest } from './secrets-store'
-import { loadHttpSettings, loadHttpSettingsStrict, updateHttpSettings } from './settings-store'
+import {
+  loadHttpSettings,
+  loadHttpSettingsChecked,
+  loadHttpSettingsStrict,
+  updateHttpSettings,
+  type CheckedHttpSettings
+} from './settings-store'
 import { collectRequestIds, readTree, requestsRootPath } from './tree'
 import {
   checkNameAvailable,
@@ -103,6 +109,11 @@ export interface WorkspaceSettingsOps {
   load(): Promise<WorkspaceHttpSettings>
   /** As `load`, but an existing unparseable file throws `WORKSPACE_INVALID` (CLI). */
   loadStrict(): Promise<WorkspaceHttpSettings>
+  /**
+   * As `load` (or `loadStrict` with `strict`), plus one `HTTP_SETTING_INVALID`
+   * advisory per `http` field that was replaced by its default.
+   */
+  loadChecked(options?: { strict?: boolean }): Promise<CheckedHttpSettings>
   update(partial: Partial<WorkspaceHttpSettings>): Promise<WorkspaceHttpSettings>
 }
 
@@ -284,6 +295,7 @@ export function openWorkspace(workspacePath: string): Workspace {
     settings: {
       load: () => loadHttpSettings(path),
       loadStrict: () => loadHttpSettingsStrict(path),
+      loadChecked: (options) => loadHttpSettingsChecked(path, options),
       update: (partial) => updateHttpSettings(path, partial)
     },
 

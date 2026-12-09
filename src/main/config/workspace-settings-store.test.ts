@@ -15,12 +15,14 @@ vi.mock('electron', () => ({
 // The store reaches core I/O through the workspace handle. Mock `openWorkspace`
 // to return a settings façade backed by shared mock fns, so assertions can check
 // the patch passed to `settings.update` (the path is captured by `openWorkspace`).
-const { openWorkspaceMock, updateMock } = vi.hoisted(() => {
+const { openWorkspaceMock, updateMock, loadCheckedMock } = vi.hoisted(() => {
   const updateMock = vi.fn()
+  const loadCheckedMock = vi.fn()
   return {
     updateMock,
+    loadCheckedMock,
     openWorkspaceMock: vi.fn((_path: string) => ({
-      settings: { load: vi.fn(), update: updateMock }
+      settings: { load: vi.fn(), loadChecked: loadCheckedMock, update: updateMock }
     }))
   }
 })
@@ -37,11 +39,23 @@ vi.mock('@fetchpier/core', () => ({
       disableCookieJar: false,
       binaryFileLimits: { warnBytes: 52428800, blockBytes: 104857600 }
     },
-    openWorkspace: openWorkspaceMock
+    openWorkspace: openWorkspaceMock,
+    // Stand-in for core's validator: flags a non-integer maxRedirects only.
+    sanitizeHttpSettings: (raw: Record<string, unknown>) => ({
+      settings: raw,
+      warnings: Number.isInteger(raw.maxRedirects ?? 0)
+        ? []
+        : [{ code: 'HTTP_SETTING_INVALID', field: 'maxRedirects' }]
+    })
   }
 }))
 
-import { updateHttpSettings } from './workspace-settings-store'
+import {
+  clearHttpSettingsCache,
+  httpSettingsWarningsFor,
+  loadHttpSettings,
+  updateHttpSettings
+} from './workspace-settings-store'
 
 const RESULT = {
   httpVersion: 'auto' as const,
@@ -181,5 +195,33 @@ describe('workspace-settings-store — cross-window broadcast', () => {
 
     expect(sendLive).toHaveBeenCalledTimes(1)
     expect(sendDead).not.toHaveBeenCalled()
+  })
+})
+
+describe('workspace-settings-store — invalid http fields (ISS-0020)', () => {
+  afterEach(() => {
+    vi.clearAllMocks()
+    clearHttpSettingsCache()
+  })
+
+  it('keeps the advisories of the loaded settings, and none for other settings objects', async () => {
+    const warnings = [{ code: 'HTTP_SETTING_INVALID', field: 'maxRedirects' }]
+    loadCheckedMock.mockResolvedValue({ settings: { ...RESULT }, warnings })
+    const settings = await loadHttpSettings('/ws-iss-0020')
+    expect(settings.maxRedirects).toBe(10)
+    expect(loadCheckedMock).toHaveBeenCalledWith()
+    expect(httpSettingsWarningsFor(settings)).toEqual(warnings)
+    expect(httpSettingsWarningsFor({ ...RESULT })).toEqual([])
+  })
+
+  it('settings saved from the app carry no advisory', async () => {
+    updateMock.mockResolvedValue({ ...RESULT })
+    const next = await updateHttpSettings('/ws-iss-0020', { encodeUrl: false })
+    expect(httpSettingsWarningsFor(next)).toEqual([])
+  })
+
+  it('rejects a patch with an invalid http field and writes nothing', async () => {
+    await expect(updateHttpSettings('/ws', { maxRedirects: 2.5 })).rejects.toThrow(/maxRedirects/)
+    expect(updateMock).not.toHaveBeenCalled()
   })
 })

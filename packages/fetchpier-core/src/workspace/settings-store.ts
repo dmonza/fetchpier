@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import type { WorkspaceHttpSettings } from '@shared/types'
+import type { HttpSettingInvalidWarning, HttpVersion, WorkspaceHttpSettings } from '@shared/types'
 import { DEFAULT_WORKSPACE_HTTP_SETTINGS } from './defaults'
 import { atomicWriteFile } from './atomic-write'
 import { CoreError } from '../shared/context'
@@ -10,7 +10,8 @@ const SETTINGS_FILE = '.fetchpier/settings.json'
 
 interface SettingsFile {
   version?: number
-  http?: Partial<WorkspaceHttpSettings>
+  /** Hand-editable: validated field by field on load ({@link sanitizeHttpSettings}). */
+  http?: unknown
   [key: string]: unknown
 }
 
@@ -30,10 +31,74 @@ async function writeSettingsFile(workspacePath: string, content: SettingsFile): 
   await atomicWriteFile(filePath, JSON.stringify(content, null, 2))
 }
 
-function mergeWithDefaults(
-  partial: Partial<WorkspaceHttpSettings> | undefined
-): WorkspaceHttpSettings {
-  return { ...DEFAULT_WORKSPACE_HTTP_SETTINGS, ...(partial ?? {}) }
+/** The workspace HTTP settings as loaded, with what could not be used. */
+export interface CheckedHttpSettings {
+  settings: WorkspaceHttpSettings
+  /** One per invalid field of the `http` block, in field order. Names only, never values. */
+  warnings: HttpSettingInvalidWarning[]
+}
+
+const HTTP_VERSIONS: readonly HttpVersion[] = ['auto', 'http1', 'http2']
+
+const BOOLEAN_FIELDS = [
+  'verifySsl',
+  'followRedirects',
+  'followAuthorizationOnRedirect',
+  'encodeUrl',
+  'disableCookieJar'
+] as const
+
+/** The fields validated here; every other key of the block passes through. */
+const CHECKED_FIELDS: ReadonlySet<string> = new Set([
+  'httpVersion',
+  'maxRedirects',
+  ...BOOLEAN_FIELDS
+])
+
+/**
+ * Merge a `.fetchpier/settings.json` `http` block over the defaults, field by
+ * field, with the per-request `# @settings` parser's rules: `httpVersion` one of
+ * its values, the switches booleans, `maxRedirects` an integer ≥ 0. No coercion
+ * (`"5"` is invalid). An invalid field keeps its default and is reported; an
+ * absent one is silently the default. A block that is not an object gives every
+ * default and one advisory naming `http`. The `tls`, `binaryFileLimits` and
+ * `findings` sub-blocks (and any key of a newer version) pass through as they
+ * are: each sub-block has its own validation.
+ */
+export function sanitizeHttpSettings(raw: unknown): CheckedHttpSettings {
+  const settings: WorkspaceHttpSettings = { ...DEFAULT_WORKSPACE_HTTP_SETTINGS }
+  const warnings: HttpSettingInvalidWarning[] = []
+  if (raw === undefined) return { settings, warnings }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { settings, warnings: [{ code: 'HTTP_SETTING_INVALID', field: 'http' }] }
+  }
+  const block = raw as Record<string, unknown>
+  const invalid = (field: HttpSettingInvalidWarning['field']): void => {
+    warnings.push({ code: 'HTTP_SETTING_INVALID', field })
+  }
+
+  for (const [key, value] of Object.entries(block)) {
+    if (!CHECKED_FIELDS.has(key)) (settings as unknown as Record<string, unknown>)[key] = value
+  }
+
+  const version = block.httpVersion
+  if (version !== undefined) {
+    if (typeof version === 'string' && (HTTP_VERSIONS as readonly string[]).includes(version)) {
+      settings.httpVersion = version as HttpVersion
+    } else invalid('httpVersion')
+  }
+  for (const field of BOOLEAN_FIELDS) {
+    const value = block[field]
+    if (value === undefined) continue
+    if (typeof value === 'boolean') settings[field] = value
+    else invalid(field)
+  }
+  const max = block.maxRedirects
+  if (max !== undefined) {
+    if (typeof max === 'number' && Number.isInteger(max) && max >= 0) settings.maxRedirects = max
+    else invalid('maxRedirects')
+  }
+  return { settings, warnings }
 }
 
 /**
@@ -42,8 +107,25 @@ function mergeWithDefaults(
  * live in the desktop adapter.
  */
 export async function loadHttpSettings(workspacePath: string): Promise<WorkspaceHttpSettings> {
-  const file = await readSettingsFile(workspacePath)
-  return mergeWithDefaults(file.http)
+  return (await loadHttpSettingsChecked(workspacePath)).settings
+}
+
+/**
+ * Load the settings with the advisories for the `http` fields that could not be
+ * used (see {@link sanitizeHttpSettings}). `strict` reads as
+ * {@link loadHttpSettingsStrict} does (the command line); otherwise as
+ * {@link loadHttpSettings}.
+ *
+ * @throws CoreError `WORKSPACE_INVALID`, strict only, when the file cannot be read or parsed.
+ */
+export async function loadHttpSettingsChecked(
+  workspacePath: string,
+  options: { strict?: boolean } = {}
+): Promise<CheckedHttpSettings> {
+  const file = options.strict
+    ? await readSettingsFileStrict(workspacePath)
+    : await readSettingsFile(workspacePath)
+  return sanitizeHttpSettings(file.http)
 }
 
 /**
@@ -57,7 +139,7 @@ export async function loadHttpSettings(workspacePath: string): Promise<Workspace
 export async function loadHttpSettingsStrict(
   workspacePath: string
 ): Promise<WorkspaceHttpSettings> {
-  return mergeWithDefaults((await readSettingsFileStrict(workspacePath)).http)
+  return (await loadHttpSettingsChecked(workspacePath, { strict: true })).settings
 }
 
 /**
@@ -112,7 +194,9 @@ export async function updateHttpSettings(
   partial: Partial<WorkspaceHttpSettings>
 ): Promise<WorkspaceHttpSettings> {
   const file = await readSettingsFileStrict(workspacePath)
-  const current = mergeWithDefaults(file.http)
+  // Over the sanitized settings: a hand-edited invalid value, never in effect,
+  // is replaced on save by the default the app was running with.
+  const current = sanitizeHttpSettings(file.http).settings
   const next: WorkspaceHttpSettings = { ...current, ...partial }
   const updated: SettingsFile = { ...file, http: next }
   if (!updated.version) updated.version = 1

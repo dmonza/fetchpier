@@ -85,6 +85,20 @@ describe('ExecutionNotices', () => {
     expect(el.textContent).toBe('')
   })
 
+  // ISS-0020: a hand-edited `.fetchpier/settings.json` value of the wrong type.
+  it('names an invalid workspace http setting by field, and the block when it is not an object', () => {
+    const el = render(
+      <ExecutionNotices
+        warnings={[
+          { code: 'HTTP_SETTING_INVALID', field: 'maxRedirects' },
+          { code: 'HTTP_SETTING_INVALID', field: 'http' }
+        ]}
+      />
+    )
+    expect(el.textContent).toContain('response.notices.httpSettingInvalid:{"field":"maxRedirects"}')
+    expect(el.textContent).toContain('response.notices.httpSettingsBlockInvalid')
+  })
+
   it('names the variable of an unsaved script write, never a value', () => {
     const el = render(
       <ExecutionNotices

@@ -487,6 +487,25 @@ export interface FindingsSettingInvalidWarning {
   field: 'findings' | 'enabled' | 'disabledRules' | 'certExpiryWarnDays'
 }
 
+/**
+ * A field of the `http` block of `.fetchpier/settings.json` holds a value of the
+ * wrong type (no coercion: `"5"` is not a number); its default was used. Names
+ * the field, never the value.
+ */
+export interface HttpSettingInvalidWarning {
+  code: 'HTTP_SETTING_INVALID'
+  /** `http` when the block itself is not an object (every default applies). */
+  field:
+    | 'http'
+    | 'httpVersion'
+    | 'verifySsl'
+    | 'followRedirects'
+    | 'maxRedirects'
+    | 'followAuthorizationOnRedirect'
+    | 'encodeUrl'
+    | 'disableCookieJar'
+}
+
 /** The findings evaluation failed internally for a send. The send itself is unaffected. */
 export interface FindingsEvaluationFailedWarning {
   code: 'FINDINGS_EVALUATION_FAILED'
@@ -511,6 +530,7 @@ export type ExecutionWarning =
   | FindingsRuleUnknownWarning
   | FindingsSettingInvalidWarning
   | FindingsEvaluationFailedWarning
+  | HttpSettingInvalidWarning
 
 // ── Security findings (passive) ───────────────────────────────────────────────
 

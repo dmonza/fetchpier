@@ -7,9 +7,10 @@ import type { ExecutionWarning, HeaderNotSentReason } from '../../../shared/type
  * The advisories shown as a dismissible notice in the response area: the ones
  * about the send itself that would otherwise only have reached a log — the cookie
  * jar or TLS material could not be used, HTTP/2 was downgraded, a Content-Type
- * was replaced, a hand-written header was not sent, a script write could not be saved, an encrypted local value was
- * ignored because the shared environment no longer marks it secret. Cookie advisories belong to
- * the Cookies section, decoding ones to the size indicator, and variable / query
+ * was replaced, a hand-written header was not sent, a script write could not be saved, an
+ * encrypted local value was ignored because the shared environment no longer marks it secret, a
+ * hand-edited workspace HTTP setting was invalid and its default was used. Cookie advisories
+ * belong to the Cookies section, decoding ones to the size indicator, and variable / query
  * ones to the editor; they are deliberately not repeated here.
  */
 type NoticeWarning = Extract<
@@ -23,6 +24,7 @@ type NoticeWarning = Extract<
       | 'HEADER_NOT_SENT'
       | 'ENV_WRITE_NOT_PERSISTED'
       | 'LOCAL_SECRET_ORPHANED'
+      | 'HTTP_SETTING_INVALID'
   }
 >
 
@@ -33,7 +35,8 @@ const NOTICE_CODES: ReadonlySet<ExecutionWarning['code']> = new Set([
   'CONTENT_TYPE_REPLACED',
   'HEADER_NOT_SENT',
   'ENV_WRITE_NOT_PERSISTED',
-  'LOCAL_SECRET_ORPHANED'
+  'LOCAL_SECRET_ORPHANED',
+  'HTTP_SETTING_INVALID'
 ])
 
 /** ISS-0023 — the message for each reason a hand-written header was not sent. */
@@ -76,6 +79,10 @@ export function ExecutionNotices({ warnings }: ExecutionNoticesProps): React.JSX
         return w.shared === 'plain'
           ? t('response.notices.localSecretOrphanedPlain', { name: w.name })
           : t('response.notices.localSecretOrphanedAbsent', { name: w.name })
+      case 'HTTP_SETTING_INVALID':
+        return w.field === 'http'
+          ? t('response.notices.httpSettingsBlockInvalid')
+          : t('response.notices.httpSettingInvalid', { field: w.field })
       case 'ENV_WRITE_NOT_PERSISTED':
         switch (w.reason) {
           case 'KEY_MISSING':

@@ -943,6 +943,20 @@ describe('Redirect interceptor composition', () => {
     expect(typeof lastComposedInterceptor).toBe('function')
   })
 
+  // ISS-0020: undici's redirect interceptor throws on a non-integer on every
+  // dispatch; a value that reaches the transport anyway means "no redirects".
+  it.each([2.5, '5'])(
+    'composes no redirect interceptor for a non-integer maxRedirects (%s)',
+    async (v) => {
+      mockRequest.mockResolvedValueOnce(makeResponse(200, {}, ''))
+      await sendRequest(
+        { method: 'GET', url: 'https://x/', headers: {} },
+        { settings: settingsWith({ followRedirects: true, maxRedirects: v as number }) }
+      )
+      expect(lastComposedInterceptor).toBeNull()
+    }
+  )
+
   it('composes a no-op interceptor when maxRedirects=0 even with followRedirects=true', async () => {
     // followRedirects:true + maxRedirects:0 → buildAgent returns base early
     // (before composing). Confirm no interceptor is captured.

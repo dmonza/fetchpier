@@ -11,7 +11,11 @@ import type {
 } from '../../shared/types'
 import { desktopUserAgent } from '../../shared/types'
 import { resolveFindingsSettings } from '../../shared/lib/findings'
-import { getCachedHttpSettings, loadHttpSettings } from '../config/workspace-settings-store'
+import {
+  getCachedHttpSettings,
+  httpSettingsWarningsFor,
+  loadHttpSettings
+} from '../config/workspace-settings-store'
 import { DEFAULT_WORKSPACE_HTTP_SETTINGS } from '../config/defaults'
 import { requireActiveWorkspaceHandle } from '../state/active-workspace'
 import { getSendEnvironmentId, setSendEnvironmentId } from '../state/send-environment'
@@ -276,6 +280,13 @@ export function registerRequestHandlers(): void {
       // variable) travel with the result like the engine's own.
       if (prepared && prepared.warnings.length > 0) {
         result = { ...result, warnings: [...prepared.warnings, ...(result.warnings ?? [])] }
+      }
+      // ISS-0020: an `http` field of `.fetchpier/settings.json` this send ran with
+      // its default instead of (an invalid hand-edited value). On every send: the
+      // desktop has no run to report it once for, and the notice is dismissible.
+      const settingsWarnings = httpSettingsWarningsFor(workspaceSettings)
+      if (settingsWarnings.length > 0) {
+        result = { ...result, warnings: [...settingsWarnings, ...(result.warnings ?? [])] }
       }
 
       // REQ-0074: persist script-written environment changes to the LOCAL layer

@@ -199,6 +199,10 @@ function describeWarning(relPath: string, w: ExecutionWarning): string {
       return w.field === 'findings'
         ? `${relPath}: http.findings is not an object; every findings default applies.`
         : `${relPath}: http.findings.${w.field} has an invalid value; its default applies.`
+    case 'HTTP_SETTING_INVALID':
+      return w.field === 'http'
+        ? `${relPath}: http is not an object; every HTTP default applies.`
+        : `${relPath}: http.${w.field} has an invalid value; its default applies.`
     case 'FINDINGS_EVALUATION_FAILED':
       return (
         `${relPath}: security findings could not be evaluated for this request (a defect — please ` +
@@ -293,7 +297,10 @@ export async function executeRun(options: RunOptions, deps: RunDeps = {}): Promi
   // Workspace HTTP defaults (the `--insecure` override is applied below). Strict:
   // an unparseable settings file stops the run (exit 4) instead of silently
   // running with defaults — which would drop its TLS material and HTTP settings.
-  const workspaceSettings = await ws.settings.loadStrict()
+  // A field of the `http` block with a value of the wrong type falls back to its
+  // default; the advisories are reported once for the run, after `runStart`.
+  const { settings: workspaceSettings, warnings: httpSettingsWarnings } =
+    await ws.settings.loadChecked({ strict: true })
   // Passive security findings: `--findings` alone decides whether this run
   // evaluates (the workspace's `enabled` governs the desktop). The rule set is the
   // workspace's; what it could not use is reported once for the run.
@@ -368,6 +375,9 @@ export async function executeRun(options: RunOptions, deps: RunDeps = {}): Promi
   }
   emit(reporters, (r) => r.runStart(meta))
 
+  for (const w of httpSettingsWarnings) {
+    emit(reporters, (r) => r.warn(describeWarning('.fetchpier/settings.json', w), w))
+  }
   if (findingsSettings) {
     for (const w of findings.findingsSettingsWarnings(findingsSettings)) {
       emit(reporters, (r) => r.warn(describeWarning('.fetchpier/settings.json', w), w))

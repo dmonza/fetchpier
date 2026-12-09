@@ -42,11 +42,14 @@ vi.mock('./appsettings.ipc', () => ({
 }))
 
 const workspaceSettingsState = vi.hoisted(() => ({
-  settings: { followRedirects: true } as Record<string, unknown>
+  settings: { followRedirects: true } as Record<string, unknown>,
+  warnings: [] as unknown[]
 }))
 vi.mock('../config/workspace-settings-store', () => ({
   getCachedHttpSettings: () => workspaceSettingsState.settings,
-  loadHttpSettings: async () => workspaceSettingsState.settings
+  loadHttpSettings: async () => workspaceSettingsState.settings,
+  httpSettingsWarningsFor: (s: unknown) =>
+    s === workspaceSettingsState.settings ? workspaceSettingsState.warnings : []
 }))
 
 vi.mock('../tls/store', () => ({
@@ -489,5 +492,39 @@ describe('http:send — passive security findings', () => {
     workspaceSettingsState.settings = { followRedirects: true, findings: { enabled: 'no' } }
     await ipcHandlers.get('http:send')!({}, BASE_REQUEST, 'exec-f3')
     expect(executeMock.mock.calls[0][1]).toMatchObject({ evaluateFindings: true })
+  })
+})
+
+describe('http:send — invalid workspace http settings (ISS-0020)', () => {
+  afterEach(() => {
+    workspaceSettingsState.warnings = []
+  })
+
+  it('every send carries the advisories of the settings it used, before the engine’s own', async () => {
+    workspaceSettingsState.warnings = [{ code: 'HTTP_SETTING_INVALID', field: 'maxRedirects' }]
+    executeMock.mockResolvedValueOnce({
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      body: '',
+      timingMs: 1,
+      warnings: [{ code: 'HTTP2_DOWNGRADED' }]
+    } as never)
+    const result = (await ipcHandlers.get('http:send')!({}, BASE_REQUEST, 'exec-hs1')) as {
+      warnings?: unknown[]
+    }
+    expect(result.warnings).toEqual([
+      { code: 'HTTP_SETTING_INVALID', field: 'maxRedirects' },
+      { code: 'HTTP2_DOWNGRADED' }
+    ])
+  })
+
+  it('a workspace with valid settings adds nothing', async () => {
+    const result = (await ipcHandlers.get('http:send')!({}, BASE_REQUEST, 'exec-hs2')) as {
+      warnings?: unknown[]
+    }
+    expect(result.warnings ?? []).not.toContainEqual(
+      expect.objectContaining({ code: 'HTTP_SETTING_INVALID' })
+    )
   })
 })
