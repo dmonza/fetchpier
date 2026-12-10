@@ -427,3 +427,22 @@ describe('EnvironmentList — delete (CA-14, §6.6)', () => {
     expect(onDelete).not.toHaveBeenCalled()
   })
 })
+
+describe('EnvironmentList — folders sharing an id (ENV-ROW-014)', () => {
+  const SHARED: Environment[] = [
+    { id: 'id-x', folder: 'dev', name: 'dev', variables: {} },
+    { id: 'id-x', folder: 'dev-copy', name: 'dev-copy', variables: {} }
+  ]
+
+  it('renders one row per folder, through a re-order, with no duplicate-key warning', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    render({ environments: SHARED, selectedId: null })
+    expect(rowNames()).toEqual(['dev', 'dev-copy'])
+    act(() => sortButton('desc').click())
+    expect(rowNames()).toEqual(['dev-copy', 'dev'])
+    const keyWarnings = errors.mock.calls.filter((args) =>
+      args.some((a) => typeof a === 'string' && a.includes('same key'))
+    )
+    expect(keyWarnings).toEqual([])
+  })
+})

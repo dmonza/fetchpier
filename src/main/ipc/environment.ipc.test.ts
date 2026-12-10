@@ -193,3 +193,45 @@ describe('env:save — concurrent plain-variable merge (CA-07)', () => {
     expect(await readVariables('dev')).toEqual({ A: '2', C: 'fromElsewhere' })
   })
 })
+
+describe('env:list — reports next to the list (ISS-0405)', () => {
+  beforeEach(async () => {
+    ws.path = await mkdtemp(join(tmpdir(), 'fp-env-ipc-'))
+  })
+
+  afterEach(async () => {
+    await rm(ws.path, { recursive: true, force: true })
+  })
+
+  const list = (): Promise<unknown> => handlers.get('env:list')!(null)
+
+  it('returns the environments with empty reports on a clean workspace', async () => {
+    await seed({ id: 'env-1', name: 'dev', folder: 'dev', variables: { a: '1' } } as Environment)
+    const listing = (await list()) as {
+      environments: Environment[]
+      unreadable: unknown[]
+      duplicates: unknown[]
+    }
+    expect(listing.environments.map((e) => e.id)).toEqual(['env-1'])
+    expect(listing.unreadable).toEqual([])
+    expect(listing.duplicates).toEqual([])
+  })
+
+  it('names an unreadable folder by its folder only, and every folder sharing an id', async () => {
+    await seed({ id: 'env-1', name: 'dev', folder: 'dev', variables: {} } as Environment)
+    const envsDir = join(ws.path, 'environments')
+    await fs.cp(join(envsDir, 'dev'), join(envsDir, 'dev-copy'), { recursive: true })
+    await fs.mkdir(join(envsDir, 'prod'), { recursive: true })
+    await fs.writeFile(join(envsDir, 'prod', 'config.json'), '{ not json', 'utf-8')
+
+    const listing = (await list()) as {
+      environments: Environment[]
+      unreadable: unknown[]
+      duplicates: { id: string; folders: string[] }[]
+    }
+    expect(listing.environments.map((e) => e.folder).sort()).toEqual(['dev', 'dev-copy'])
+    // Only the folder crosses the boundary: no absolute path, no error text.
+    expect(listing.unreadable).toEqual([{ folder: 'prod' }])
+    expect(listing.duplicates).toEqual([{ id: 'env-1', folders: ['dev', 'dev-copy'] }])
+  })
+})

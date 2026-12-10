@@ -15,6 +15,7 @@ import type {
   NameCheckResult,
   FsDeleteResult,
   Environment,
+  EnvironmentListing,
   HistoryEntry,
   HistoryEntryListItem,
   HistoryListFilter,
@@ -322,7 +323,7 @@ const api = {
 
   // ── Environments ──────────────────────────────────────────────────────────
   environment: {
-    list: (): Promise<Environment[]> => invoke('env:list'),
+    list: (): Promise<EnvironmentListing> => invoke('env:list'),
     read: (envPath: string): Promise<Environment> => invoke('env:read', envPath),
     save: (env: Environment, baseline?: Record<string, string | null>): Promise<void> =>
       invoke('env:save', env, baseline),

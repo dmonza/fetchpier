@@ -33,6 +33,7 @@ import { SecretSetupDialog } from './SecretSetupDialog'
 import { EnterKeyDialog } from './EnterKeyDialog'
 import { RotateKeyDialog } from './RotateKeyDialog'
 import { EnvironmentList } from './EnvironmentList'
+import { EnvironmentListNotice } from './EnvironmentListNotice'
 import { buildEnvironmentListView } from '../../lib/environment-list-view'
 import { isReservedVariableName } from '../../../shared/lib/dynamic-variables'
 import {
@@ -404,7 +405,8 @@ export function EnvironmentEditorModal({ onClose }: ModalProps): React.JSX.Eleme
     saveEnvironment,
     deleteEnvironment,
     replaceEnvironment,
-    workspacePath
+    workspacePath,
+    listProblems
     // No `setActive` here on purpose: the editor never re-points the active
     // environment. `activeEnvironmentId` is read only to decide which row the
     // panel opens on.
@@ -1558,6 +1560,12 @@ export function EnvironmentEditorModal({ onClose }: ModalProps): React.JSX.Eleme
           <DialogHeader className="border-b border-border px-4 py-3">
             <DialogTitle>{t('environment.manage')}</DialogTitle>
           </DialogHeader>
+
+          {/* Folders the listing could not use (ISS-0405); nothing when there are none. */}
+          <EnvironmentListNotice
+            unreadable={listProblems.unreadable}
+            duplicates={listProblems.duplicates}
+          />
 
           <div className="flex flex-1 overflow-hidden">
             {/* Left sidebar — environment list (rows + context menu + create) */}

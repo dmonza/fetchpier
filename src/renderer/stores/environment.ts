@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Environment } from '../../shared/types'
+import type { Environment, EnvironmentListing } from '../../shared/types'
 import { useCookieStore } from './cookies'
 
 interface EnvironmentState {
@@ -14,6 +14,12 @@ interface EnvironmentState {
    * change to a *different* variable is preserved (REQ write-safety). Not for UI.
    */
   baselines: Record<string, Record<string, string | null>>
+  /**
+   * What the last listing reported next to the environments (ISS-0405): folders
+   * whose `config.json` cannot be read, and ids more than one folder holds.
+   * Replaced by every load; the environment editor names them in a notice.
+   */
+  listProblems: Pick<EnvironmentListing, 'unreadable' | 'duplicates'>
 
   /** Load all environments for the given workspace from disk. */
   loadEnvironments: (workspacePath: string) => Promise<void>
@@ -49,14 +55,17 @@ export const useEnvironmentStore = create<EnvironmentState>()((set, get) => ({
   isLoading: false,
   workspacePath: null,
   baselines: {},
+  listProblems: { unreadable: [], duplicates: [] },
 
   loadEnvironments: async (workspacePath: string) => {
     set({ isLoading: true, workspacePath })
     try {
-      const [envs, workspaceState] = await Promise.all([
+      const [listing, workspaceState] = await Promise.all([
         window.api.environment.list(),
         window.api.workspaceState.read()
       ])
+      const envs = listing.environments
+      const listProblems = { unreadable: listing.unreadable, duplicates: listing.duplicates }
       const savedId = workspaceState.activeEnvironmentId ?? null
       const savedExists = savedId !== null && envs.some((e) => e.id === savedId)
       let finalActiveId: string | null = null
@@ -72,7 +81,7 @@ export const useEnvironmentStore = create<EnvironmentState>()((set, get) => ({
             : (envs[0]?.id ?? null)
         finalActiveId = activeEnvironmentId
         const baselines = Object.fromEntries(envs.map((e) => [e.id, { ...e.variables }]))
-        return { environments: envs, activeEnvironmentId, baselines }
+        return { environments: envs, activeEnvironmentId, baselines, listProblems }
       })
       useCookieStore.getState().loadForEnvironment(finalActiveId).catch(console.error)
     } finally {

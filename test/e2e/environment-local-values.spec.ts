@@ -34,7 +34,7 @@ interface EnvShape {
 type WindowWithApi = Window & {
   api: {
     environment: {
-      list: () => Promise<EnvShape[]>
+      list: () => Promise<{ environments: EnvShape[] }>
       create: (name: string) => Promise<EnvShape>
       save: (env: EnvShape) => Promise<void>
     }
@@ -75,7 +75,9 @@ async function getView(page: Page, envId: string): Promise<LocalView> {
 }
 
 async function listEnvs(page: Page): Promise<EnvShape[]> {
-  return page.evaluate(() => (window as unknown as WindowWithApi).api.environment.list())
+  return page.evaluate(() =>
+    (window as unknown as WindowWithApi).api.environment.list().then((l) => l.environments)
+  )
 }
 
 test.describe('environment local value layer', () => {
@@ -172,7 +174,7 @@ test.describe('environment local value layer', () => {
       const api = (window as unknown as WindowWithApi).api
       return api.environment
         .list()
-        .then((envs) => envs.find((e) => e.id === id)!)
+        .then((l) => l.environments.find((e) => e.id === id)!)
         .then((env) =>
           api.environment.save({ ...env, variables: { baseUrl: 'https://new.example.com' } })
         )
@@ -230,7 +232,7 @@ test.describe('environment local value layer', () => {
       const api = (window as unknown as WindowWithApi).api
       return api.environment
         .list()
-        .then((envs) => envs.find((e) => e.id === id)!)
+        .then((l) => l.environments.find((e) => e.id === id)!)
         .then((env) =>
           api.environment.save({ ...env, variables: { ...env.variables, debugFlag: '' } })
         )

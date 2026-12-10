@@ -25,7 +25,7 @@ interface EnvShape {
   variables: Record<string, string | null>
 }
 interface EnvironmentApiShape {
-  list: () => Promise<EnvShape[]>
+  list: () => Promise<{ environments: EnvShape[] }>
 }
 type WindowWithApi = Window & {
   api: { secrets: SecretsApiShape; environment: EnvironmentApiShape }
@@ -48,7 +48,9 @@ async function openManager(page: Page): Promise<void> {
 }
 
 async function listEnvs(page: Page): Promise<EnvShape[]> {
-  return page.evaluate(() => (window as unknown as WindowWithApi).api.environment.list())
+  return page.evaluate(() =>
+    (window as unknown as WindowWithApi).api.environment.list().then((l) => l.environments)
+  )
 }
 
 async function revealValue(page: Page, envId: string, name: string): Promise<string> {

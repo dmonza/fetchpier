@@ -10,6 +10,7 @@ import type {
   NameCheckResult,
   FsDeleteResult,
   Environment,
+  EnvironmentListing,
   HistoryEntry,
   HistoryEntryListItem,
   HistoryListFilter,
@@ -156,7 +157,8 @@ declare global {
         }) => Promise<ScriptExecutionResult>
       }
       environment: {
-        list: () => Promise<Environment[]>
+        /** The environments plus the unreadable folders and shared ids (ISS-0405). */
+        list: () => Promise<EnvironmentListing>
         read: (envPath: string) => Promise<Environment>
         save: (env: Environment, baseline?: Record<string, string | null>) => Promise<void>
         create: (name: string) => Promise<Environment>

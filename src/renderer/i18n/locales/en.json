@@ -603,6 +603,12 @@
       "operationFailed": "The operation failed.",
       "idDuplicate": "These environment folders share the same id: {{folders}}. Give each of them its own id in its config.json."
     },
+    "listNotice": {
+      "title": "Some environment folders could not be used",
+      "unreadable": "\"{{folder}}\": its config.json could not be read, so it is not listed. Fix or remove that file.",
+      "sharedId": "{{folders}} share the same id, so every action on them is refused and a send with one of them active goes out without its variables. Give each of them its own id in its config.json.",
+      "reloadHint": "This list is read when the workspace opens: reopen it after fixing the files."
+    },
     "contextMenu": {
       "rename": "Rename",
       "duplicate": "Duplicate",

@@ -842,3 +842,30 @@ describe('reveal errors', () => {
     await act(async () => root.unmount())
   })
 })
+
+describe('the listing notice (ENV-ROW-013)', () => {
+  afterEach(() => {
+    useEnvironmentStore.setState({ listProblems: { unreadable: [], duplicates: [] } })
+  })
+
+  it('is absent when the last listing reported nothing', async () => {
+    useEnvironmentStore.setState({ listProblems: { unreadable: [], duplicates: [] } })
+    const { container, root } = await mount()
+    expect(container.querySelector('[data-env-list-notice]')).toBeNull()
+    act(() => root.unmount())
+  })
+
+  it('names the unreadable folder and the folders sharing an id inside the editor', async () => {
+    useEnvironmentStore.setState({
+      listProblems: {
+        unreadable: [{ folder: 'prod' }],
+        duplicates: [{ id: 'dev', folders: ['dev', 'dev-copy'] }]
+      }
+    })
+    const { container, root } = await mount()
+    const notice = container.querySelector('[role="dialog"] [data-env-list-notice]')
+    expect(notice?.textContent).toContain('prod')
+    expect(notice?.textContent).toContain('dev, dev-copy')
+    act(() => root.unmount())
+  })
+})

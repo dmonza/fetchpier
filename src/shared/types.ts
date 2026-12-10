@@ -1504,6 +1504,34 @@ export interface Environment {
   folder: string
 }
 
+/**
+ * A folder under `environments/` whose `config.json` exists but cannot be read
+ * or parsed. Only the folder crosses IPC: the absolute path and the read error
+ * stay in main (the command line prints the reason).
+ */
+export interface UnreadableEnvironmentFolder {
+  folder: string
+}
+
+/** An environment id that more than one folder holds (a folder copied by hand). */
+export interface SharedEnvironmentId {
+  id: string
+  /** Every folder holding the id, sorted. */
+  folders: string[]
+}
+
+/**
+ * What `env:list` returns: the environments plus the two reports of the core
+ * listing. Both folders of a shared id stay in `environments` (they are two
+ * folders on disk); every operation by that id is refused until one of them is
+ * given its own id.
+ */
+export interface EnvironmentListing {
+  environments: Environment[]
+  unreadable: UnreadableEnvironmentFolder[]
+  duplicates: SharedEnvironmentId[]
+}
+
 // ── Local value layer (REQ-0074) ─────────────────────────────────────────────
 
 /**

@@ -360,7 +360,9 @@ export function EnvironmentList({
             <p className="px-3 py-2 text-xs text-muted-foreground">{t('environment.noMatches')}</p>
           )}
           {visible.map((env) => (
-            <div key={env.id}>
+            // Keyed by folder, the unit of uniqueness on disk: two folders can
+            // share an id (a folder copied by hand) and both must render (ISS-0405).
+            <div key={env.folder}>
               {edit?.kind === 'rename' && edit.envId === env.id ? (
                 <InlineNameInput
                   initialValue={edit.initial}

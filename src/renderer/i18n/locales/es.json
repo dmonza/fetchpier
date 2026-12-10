@@ -603,6 +603,12 @@
       "operationFailed": "La operación falló.",
       "idDuplicate": "Estas carpetas de entorno comparten el mismo id: {{folders}}. Dale a cada una su propio id en su config.json."
     },
+    "listNotice": {
+      "title": "Algunas carpetas de entorno no se pudieron usar",
+      "unreadable": "\"{{folder}}\": no se pudo leer su config.json, así que no aparece en la lista. Corregí o quitá ese archivo.",
+      "sharedId": "{{folders}} comparten el mismo id, así que se rechaza cualquier acción sobre ellas y un envío con una de ellas activa sale sin sus variables. Dale a cada una su propio id en su config.json.",
+      "reloadHint": "Esta lista se lee al abrir el workspace: volvé a abrirlo después de corregir los archivos."
+    },
     "contextMenu": {
       "rename": "Renombrar",
       "duplicate": "Duplicar",

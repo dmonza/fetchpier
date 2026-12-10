@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron'
 import { workspace } from '@fetchpier/core'
-import type { Environment } from '../../shared/types'
+import type { Environment, EnvironmentListing } from '../../shared/types'
 import { requireActiveWorkspaceHandle } from '../state/active-workspace'
 
 /**
@@ -15,9 +15,21 @@ function assertNonEmptyString(value: unknown, label: string): asserts value is s
 }
 
 export function registerEnvironmentHandlers(): void {
-  /** env:list — returns all environments in the workspace */
-  ipcMain.handle('env:list', async (): Promise<Environment[]> => {
-    return requireActiveWorkspaceHandle().environments.list()
+  /**
+   * env:list — every environment in the workspace, plus the folders whose
+   * `config.json` cannot be read and the ids more than one folder holds, so the
+   * editor can name them instead of an environment silently missing or two
+   * folders looking ordinary (ISS-0405). Same listing the CLI reads.
+   */
+  ipcMain.handle('env:list', async (): Promise<EnvironmentListing> => {
+    const { environments, unreadable, duplicates } =
+      await requireActiveWorkspaceHandle().environments.listWithErrors()
+    return {
+      environments,
+      // The folder only: the absolute path and the error text stay in main.
+      unreadable: unreadable.map(({ folder }) => ({ folder })),
+      duplicates: duplicates.map(({ id, folders }) => ({ id, folders: [...folders] }))
+    }
   })
 
   /** env:read — reads a single environment by its config.json path (must live inside the workspace) */
