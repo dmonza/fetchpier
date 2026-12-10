@@ -60,6 +60,77 @@ describe('tsLanguageService — shared behavior (both phases)', () => {
       }
     )
 
+    it(
+      `[${phase}] flags every ES2022 global the sandbox removes as "Cannot find name"`,
+      { timeout: 30_000 },
+      async () => {
+        const { env } = await getTsEnvironmentFor(phase)
+        const uses: Array<[string, string]> = [
+          ['Promise', 'new Promise<number>((r) => r(1))'],
+          ['Function', 'new Function("return 1")'],
+          ['eval', 'eval("1")'],
+          ['escape', 'escape("a b")'],
+          ['unescape', 'unescape("a%20b")'],
+          ['WeakRef', 'new WeakRef({})'],
+          ['FinalizationRegistry', 'new FinalizationRegistry(() => {})'],
+          ['SharedArrayBuffer', 'new SharedArrayBuffer(8)'],
+          ['Atomics', 'Atomics.load(new Int32Array(1), 0)'],
+          ['AggregateError', 'new AggregateError([])'],
+          ['EvalError', 'new EvalError("x")'],
+          ['URIError', 'new URIError("x")'],
+          ['globalThis', 'globalThis.JSON']
+        ]
+        for (const [name, code] of uses) {
+          updateScript(env, code)
+          // The lib keeps the interfaces (`Promise<T>` stays a type), so a
+          // removed constructor reports "only refers to a type".
+          const flagged = new RegExp(
+            `^(Cannot find name '${name}'\\.|'${name}' only refers to a type, but is being used as a value here)`
+          )
+          expect(
+            diagnosticMessages(env).some((m) => flagged.test(m)),
+            code
+          ).toBe(true)
+        }
+      }
+    )
+
+    it(
+      `[${phase}] does not suggest \`globalThis\` or the removed globals`,
+      { timeout: 30_000 },
+      async () => {
+        const { env } = await getTsEnvironmentFor(phase)
+        const names = completionNamesAt(env, 'const x = ', 'const x = '.length)
+        expect(names).toEqual(expect.arrayContaining(['fp', 'console', 'JSON', 'Intl']))
+        for (const removed of ['globalThis', 'Promise', 'Function', 'eval', 'WeakRef']) {
+          expect(names).not.toContain(removed)
+        }
+      }
+    )
+
+    it(
+      `[${phase}] types the whitelisted globals (Intl, BigInt, typed arrays, Reflect, Proxy)`,
+      { timeout: 30_000 },
+      async () => {
+        const { env } = await getTsEnvironmentFor(phase)
+        updateScript(
+          env,
+          [
+            'const n: string = new Intl.NumberFormat("en-US").format(1)',
+            'const b: bigint = BigInt(1) + 2n',
+            'const v = new DataView(new ArrayBuffer(4))',
+            'const u = new Uint8Array(2); const f = new Float64Array(1)',
+            'const k = Reflect.ownKeys({ a: 1 })',
+            'const p = new Proxy({}, {})',
+            'const m = new Map<string, number>(); const s = JSON.stringify([n, b, v, u, f, k, p, m])',
+            'fp.log(s, encodeURIComponent("a b"), parseInt("1"), Math.max(1, 2))',
+            'const local = { globalThis: 1 }; fp.log(local.globalThis)'
+          ].join('\n')
+        )
+        expect(diagnosticMessages(env)).toEqual([])
+      }
+    )
+
     it(`[${phase}] exposes \`console\` with log/warn/error/info`, { timeout: 30_000 }, async () => {
       const { env } = await getTsEnvironmentFor(phase)
       updateScript(env, 'console.log("hi")')

@@ -27,6 +27,7 @@
 
 import type * as tsType from 'typescript'
 import type { VirtualTypeScriptEnvironment } from '@typescript/vfs'
+import { SANDBOX_ALLOWED_GLOBALS } from '@shared/lib/sandbox-globals'
 
 /** The two scripting phases the editor supports. */
 export type ScriptPhase = 'preRequest' | 'postResponse'
@@ -100,6 +101,76 @@ const LIB_LOADERS = import.meta.glob(
   { query: '?raw', import: 'default' }
 ) as Record<string, () => Promise<string>>
 
+const ALLOWED = new Set(SANDBOX_ALLOWED_GLOBALS)
+
+/**
+ * Removes from a TypeScript lib file every top-level value declaration
+ * (`declare var X` / `declare function X`) whose name is outside the sandbox
+ * whitelist, so the editor neither types nor suggests a global the sandbox
+ * removes (`Promise`, `Function`, `eval`, `WeakRef`, …): its use is a
+ * "Cannot find name" diagnostic. Interfaces stay, so types such as
+ * `Promise<T>` and `PromiseLike<T>` used by other lib declarations resolve.
+ * An override (`declare var Promise: undefined`) would not work: with
+ * `skipLibCheck` the conflicting redeclaration is ignored and the lib type wins.
+ */
+export function withoutRemovedGlobals(lib: string): string {
+  return lib.replace(/^declare (?:var|function) ([A-Za-z_$][\w$]*)\b[^\n]*$/gm, (line, name) =>
+    ALLOWED.has(name) ? line : ''
+  )
+}
+
+/**
+ * `globalThis` is a TypeScript intrinsic, not a lib declaration, so trimming the
+ * lib cannot remove it. The sandbox deletes it; this reports each reference to
+ * the intrinsic with the same diagnostic TypeScript gives an unknown name.
+ */
+function globalThisDiagnostics(
+  ts: typeof tsType,
+  service: tsType.LanguageService,
+  fileName: string
+): tsType.Diagnostic[] {
+  const program = service.getProgram()
+  const sourceFile = program?.getSourceFile(fileName)
+  if (!program || !sourceFile) return []
+  const checker = program.getTypeChecker()
+  const found: tsType.Diagnostic[] = []
+  const visit = (node: tsType.Node): void => {
+    if (ts.isIdentifier(node) && node.text === 'globalThis') {
+      const symbol = checker.getSymbolAtLocation(node)
+      // Only the intrinsic is a value module named globalThis; a property or a
+      // local binding of that name is not.
+      if (symbol && symbol.flags & ts.SymbolFlags.ValueModule) {
+        found.push({
+          file: sourceFile,
+          start: node.getStart(sourceFile),
+          length: node.getWidth(sourceFile),
+          messageText: "Cannot find name 'globalThis'.",
+          category: ts.DiagnosticCategory.Error,
+          code: 2304
+        })
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+  return found
+}
+
+/** Makes the language service treat `globalThis` as the sandbox does: absent. */
+function hideGlobalThis(ts: typeof tsType, service: tsType.LanguageService): void {
+  const semantic = service.getSemanticDiagnostics.bind(service)
+  service.getSemanticDiagnostics = (fileName) => [
+    ...semantic(fileName),
+    ...globalThisDiagnostics(ts, service, fileName)
+  ]
+  const completions = service.getCompletionsAtPosition.bind(service)
+  service.getCompletionsAtPosition = (fileName, position, options, formatting) => {
+    const info = completions(fileName, position, options, formatting)
+    if (!info) return info
+    return { ...info, entries: info.entries.filter((entry) => entry.name !== 'globalThis') }
+  }
+}
+
 function libFilenameFromPath(path: string): string {
   const idx = path.lastIndexOf('/')
   return idx >= 0 ? path.slice(idx + 1) : path
@@ -155,7 +226,7 @@ async function build(phase: ScriptPhase): Promise<TsBundle> {
     if (!neededLibs.has(filename)) continue
     libLoadPromises.push(
       loader().then((content) => {
-        files.set(`/${filename}`, content)
+        files.set(`/${filename}`, withoutRemovedGlobals(content))
       })
     )
   }
@@ -173,6 +244,7 @@ async function build(phase: ScriptPhase): Promise<TsBundle> {
     ts,
     compilerOptions
   )
+  hideGlobalThis(ts, env.languageService)
 
   return { ts, vfs, env }
 }

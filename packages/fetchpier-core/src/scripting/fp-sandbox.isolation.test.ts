@@ -19,6 +19,7 @@
 // walk at the bottom is the safety net for future drift — it iterates every
 // host value reachable from `fp` / `console` and fails if any of them widen
 // the surface so far as to make the host realm's `Function` reachable.
+import vm from 'node:vm'
 import { describe, it, expect } from 'vitest'
 import { runFpScript } from './fp-sandbox'
 import type { HttpRequest, HttpResponse } from '@shared/types'
@@ -266,16 +267,18 @@ describe('Node-runtime globals are absent from the vm context', () => {
 
 // ── 4. Code generation ─────────────────────────────────────────────────────
 describe('code generation from strings is disabled', () => {
-  it('global eval cannot compile strings', () => {
-    // `eval` is non-configurable in V8 and strict mode forbids shadowing it
-    // via an IIFE parameter (the name is reserved). The identifier therefore
-    // stays reachable, but the vm context's `codeGeneration.strings: false`
-    // makes any string argument throw — that's the actual security property.
+  it('global eval is absent (removed by the isolation pass)', () => {
+    // `eval` is configurable, so the isolation pass deletes it; strict mode
+    // forbids shadowing it via an IIFE parameter, so the delete is what removes
+    // it. `codeGeneration.strings: false` still blocks the constructor paths
+    // below.
     const outcome = run(`
+      fp.variables.set("t", typeof eval);
       try { eval("1+1"); fp.variables.set("r", "compiled"); }
       catch (e) { fp.variables.set("r", "threw:" + e.message); }
     `)
-    expect(outcome.variables.r).toMatch(/Code generation from strings disallowed/)
+    expect(outcome.variables.t).toBe('undefined')
+    expect(outcome.variables.r).toMatch(/^threw:.*eval is not defined/)
   })
 
   it('new Function() is shadowed (FORBIDDEN_GLOBALS) → ReferenceError-equivalent', () => {
@@ -431,7 +434,24 @@ describe('whitelisted globals remain functional', () => {
     ['WeakMap', 'function'],
     ['WeakSet', 'function'],
     ['encodeURIComponent', 'function'],
-    ['decodeURIComponent', 'function']
+    ['decodeURIComponent', 'function'],
+    ['Intl', 'object'],
+    ['BigInt', 'function'],
+    ['Reflect', 'object'],
+    ['Proxy', 'function'],
+    ['ArrayBuffer', 'function'],
+    ['DataView', 'function'],
+    ['Uint8Array', 'function'],
+    ['Int8Array', 'function'],
+    ['Uint8ClampedArray', 'function'],
+    ['Uint16Array', 'function'],
+    ['Int16Array', 'function'],
+    ['Uint32Array', 'function'],
+    ['Int32Array', 'function'],
+    ['Float32Array', 'function'],
+    ['Float64Array', 'function'],
+    ['BigInt64Array', 'function'],
+    ['BigUint64Array', 'function']
   ]
   for (const [name, typ] of expected) {
     it(`typeof ${name} === '${typ}'`, () => {
@@ -439,6 +459,167 @@ describe('whitelisted globals remain functional', () => {
       expect(outcome.variables.t).toBe(typ)
     })
   }
+
+  it('Intl, BigInt, typed arrays, DataView, Reflect and Proxy work synchronously', () => {
+    const outcome = run(`
+      fp.variables.set("intl", new Intl.NumberFormat("en-US").format(1234.5));
+      fp.variables.set("big", (2n ** 64n).toString());
+      const bytes = new Uint8Array(new ArrayBuffer(4));
+      new DataView(bytes.buffer).setUint32(0, 0x01020304);
+      fp.variables.set("bytes", Array.from(bytes).join(","));
+      fp.variables.set("keys", Reflect.ownKeys({ a: 1, b: 2 }).join(","));
+      const p = new Proxy({}, { get: (_t, k) => "got:" + String(k) });
+      fp.variables.set("proxy", p.x);
+    `)
+    expect(outcome.result.success).toBe(true)
+    expect(outcome.variables).toMatchObject({
+      intl: '1,234.5',
+      big: '18446744073709551616',
+      bytes: '1,2,3,4',
+      keys: 'a,b',
+      proxy: 'got:x'
+    })
+  })
+})
+
+// ── 8b. The whitelist is closed ────────────────────────────────────────────
+// The probe list is computed from a fresh context's own globals, so a global a
+// future V8 adds is checked without editing this file. The expected whitelist
+// is restated here on purpose: widening it must fail this test.
+describe('every global outside the whitelist is unreachable', () => {
+  const WHITELIST = new Set([
+    'fp',
+    'console',
+    'JSON',
+    'Math',
+    'Date',
+    'Array',
+    'Object',
+    'String',
+    'Number',
+    'Boolean',
+    'RegExp',
+    'Error',
+    'TypeError',
+    'RangeError',
+    'SyntaxError',
+    'ReferenceError',
+    'Symbol',
+    'Map',
+    'Set',
+    'WeakMap',
+    'WeakSet',
+    'undefined',
+    'NaN',
+    'Infinity',
+    'isNaN',
+    'isFinite',
+    'parseInt',
+    'parseFloat',
+    'encodeURIComponent',
+    'decodeURIComponent',
+    'encodeURI',
+    'decodeURI',
+    'Intl',
+    'BigInt',
+    'Reflect',
+    'Proxy',
+    'ArrayBuffer',
+    'DataView',
+    'Uint8Array',
+    'Int8Array',
+    'Uint8ClampedArray',
+    'Uint16Array',
+    'Int16Array',
+    'Uint32Array',
+    'Int32Array',
+    'Float16Array',
+    'Float32Array',
+    'Float64Array',
+    'BigInt64Array',
+    'BigUint64Array'
+  ])
+  const contextGlobals = vm.runInContext(
+    'Object.getOwnPropertyNames(globalThis)',
+    vm.createContext({})
+  ) as string[]
+  const outside = contextGlobals.filter((name) => !WHITELIST.has(name))
+
+  it('the probe list covers the names this suite was written for', () => {
+    expect(outside).toEqual(
+      expect.arrayContaining([
+        'globalThis',
+        'Promise',
+        'Function',
+        'eval',
+        'escape',
+        'unescape',
+        'Iterator',
+        'WeakRef',
+        'FinalizationRegistry',
+        'SharedArrayBuffer',
+        'Atomics',
+        'WebAssembly',
+        'AggregateError',
+        'EvalError',
+        'URIError'
+      ])
+    )
+  })
+
+  it('typeof is "undefined" for every one of them', () => {
+    const script = outside
+      .map((name) => `fp.variables.set(${JSON.stringify(name)}, typeof ${name});`)
+      .join('\n')
+    const outcome = run(script)
+    expect(outcome.result.success).toBe(true)
+    const reachable = outside.filter((name) => outcome.variables[name] !== 'undefined')
+    expect(reachable).toEqual([])
+  })
+
+  it('a FinalizationRegistry cannot be created, so no callback runs after the run', () => {
+    const outcome = run(`new FinalizationRegistry(() => {});`)
+    expect(outcome.result.success).toBe(false)
+    expect(outcome.result.error?.message).toMatch(/FinalizationRegistry is not defined/)
+  })
+})
+
+// ── 8c. A value a script stores is never operated on by the host ───────────
+// `fp.variables.set` keeps the script's own value (no copy). That is safe only
+// while host code never touches a stored value outside a script run: a Proxy's
+// traps would run in the host, outside the vm timeout. The traps here count
+// every operation except reading `__count`; the next phase reads the count.
+describe('a Proxy stored in fp.variables is not touched by the host between phases', () => {
+  it('no trap runs between the pre-request run and the post-response script', () => {
+    const pre = run(`
+      let count = 0;
+      const tick = () => { count++; return undefined };
+      fp.variables.set("p", new Proxy({}, {
+        get: (_t, k) => (k === "__count" ? count : tick()),
+        has: () => { count++; return false },
+        ownKeys: () => { count++; return [] },
+        getOwnPropertyDescriptor: tick,
+        getPrototypeOf: () => { count++; return null },
+        set: () => { count++; return true },
+        defineProperty: () => { count++; return true },
+        deleteProperty: () => { count++; return true },
+        isExtensible: () => { count++; return true },
+        preventExtensions: () => { count++; return false },
+        setPrototypeOf: () => { count++; return false }
+      }));
+    `)
+    expect(pre.result.success).toBe(true)
+    const post = runFpScript({
+      phase: 'post-response',
+      script: `fp.variables.set("count", fp.variables.get("p").__count);`,
+      request: pre.request,
+      response: baseResponse,
+      environment: pre.environment,
+      variables: pre.variables
+    })
+    expect(post.result.success).toBe(true)
+    expect(post.variables.count).toBe(0)
+  })
 })
 
 describe('environment / variables stores answer only their own names', () => {

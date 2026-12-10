@@ -23,7 +23,9 @@
 // async globals stay on FORBIDDEN_GLOBALS and are enforced by the whitelist
 // + isolation tests.
 //
-// Rule: if you need a new global inside scripts, add it to ALLOWED_GLOBALS and
+// Rule: if you need a new global inside scripts, add it to
+// SANDBOX_ALLOWED_GLOBALS (`@shared/lib/sandbox-globals`, read by ALLOWED_GLOBALS
+// here and by the script editor) and
 // add a test in `fp-sandbox.isolation.test.ts` that asserts it is present AND
 // synchronous AND doesn't widen the documented surface.
 import vm from 'node:vm'
@@ -42,15 +44,14 @@ import { safeClone } from '../shared/safe-clone'
 import { scriptFileName, scriptOnlyStack } from './script-stack'
 import { recordToHeaders } from '@shared/lib/headers'
 import { isReservedVariableName } from '@shared/lib/dynamic-variables'
+import { SANDBOX_ALLOWED_GLOBALS } from '@shared/lib/sandbox-globals'
 import { containsEnvReference } from '../workspace/env-source'
 
-// Whitelist of built-in globals that the sandbox is allowed to expose beyond
-// the injected `fp` and `console` objects. Anything outside this list is
-// deleted from the context before the user script runs.
-// Globals that Node exposes to a vm context as non-configurable — we cannot
-// `delete` them. Instead we wrap the user script in an IIFE that binds each of
-// these names to `undefined` in the function's scope, so `typeof Promise` etc.
-// resolve to `'undefined'` inside the user code.
+// Every global outside ALLOWED_GLOBALS (below) is deleted from the context
+// before the user script runs. As a second layer, the user script is wrapped in
+// an IIFE that binds each of these names to `undefined` in the function's
+// scope, so `typeof Promise` etc. resolve to `'undefined'` inside the user code
+// even if a delete ever failed.
 const FORBIDDEN_GLOBALS: ReadonlyArray<string> = [
   'Promise',
   'setTimeout',
@@ -200,40 +201,9 @@ export function freezeHostSurface<T>(value: T): T {
   return value
 }
 
-const ALLOWED_GLOBALS: ReadonlySet<string> = new Set([
-  'fp',
-  'console',
-  'JSON',
-  'Math',
-  'Date',
-  'Array',
-  'Object',
-  'String',
-  'Number',
-  'Boolean',
-  'RegExp',
-  'Error',
-  'TypeError',
-  'RangeError',
-  'SyntaxError',
-  'ReferenceError',
-  'Symbol',
-  'Map',
-  'Set',
-  'WeakMap',
-  'WeakSet',
-  'undefined',
-  'NaN',
-  'Infinity',
-  'isNaN',
-  'isFinite',
-  'parseInt',
-  'parseFloat',
-  'encodeURIComponent',
-  'decodeURIComponent',
-  'encodeURI',
-  'decodeURI'
-])
+// The closed whitelist lives in `@shared/lib/sandbox-globals` so the script
+// editor types exactly the same set.
+const ALLOWED_GLOBALS: ReadonlySet<string> = new Set(SANDBOX_ALLOWED_GLOBALS)
 
 import { AssertionError, createExpect, thrownMessage } from './mini-chai'
 import { parseXmlSafe, MAX_XML_BYTES, type Xml2JsonOptions } from './xml-parser'
@@ -1174,18 +1144,23 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
     )
   }
 
-  // Remove any configurable global that isn't on the whitelist. Many V8-defined
-  // globals (Promise, SharedArrayBuffer, Atomics, WebAssembly, …) are
-  // non-configurable in a vm context and can't be `delete`d — we handle those
-  // via shadowing in the IIFE wrapper below.
+  // Remove every global that isn't on the whitelist. The loop deletes through
+  // `g`, captured before it starts: `globalThis` is itself one of the names it
+  // removes, and a `delete globalThis[name]` after that point would throw a
+  // ReferenceError for every remaining name (which once left everything after
+  // `globalThis` in V8's property order reachable). Every built-in V8 defines
+  // is configurable; a delete that still fails would leave the name visible,
+  // which the isolation tests catch. The IIFE wrapper below also shadows the
+  // FORBIDDEN_GLOBALS names, as a second layer.
   const allowedList = JSON.stringify(Array.from(ALLOWED_GLOBALS))
   vm.runInContext(
     `(() => {
+      const g = globalThis;
       const allowed = new Set(${allowedList});
-      const names = Object.getOwnPropertyNames(globalThis);
+      const names = Object.getOwnPropertyNames(g);
       for (const name of names) {
         if (!allowed.has(name)) {
-          try { delete globalThis[name]; } catch { /* non-configurable — ignore */ }
+          try { delete g[name]; } catch { /* left reachable: caught by the isolation tests */ }
         }
       }
     })();`,
@@ -1215,8 +1190,7 @@ export function runFpScript(input: FpSandboxInput): FpSandboxOutcome {
   }
 
   // Wrap the user script in an IIFE whose parameters shadow every forbidden
-  // global with `undefined`. This works even for non-configurable globals like
-  // `Promise` and `SharedArrayBuffer` that `delete` can't remove. The script
+  // global with `undefined`, a second layer behind the isolation pass. The script
   // itself runs as the body of an inner function, so a top-level `let` /
   // `const` of one of those names shadows the parameter instead of being an
   // early "already declared" SyntaxError (a parameter and a lexical
