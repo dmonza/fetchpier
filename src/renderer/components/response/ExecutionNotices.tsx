@@ -6,8 +6,9 @@ import type { ExecutionWarning, HeaderNotSentReason } from '../../../shared/type
 /**
  * The advisories shown as a dismissible notice in the response area: the ones
  * about the send itself that would otherwise only have reached a log — the cookie
- * jar or TLS material could not be used, HTTP/2 was downgraded, a Content-Type
- * was replaced, a hand-written header was not sent, a script write could not be saved, an
+ * jar or TLS material could not be used, several client certificates tied (the first was
+ * presented), a client certificate went out with an unresolved passphrase, HTTP/2 was
+ * downgraded, a Content-Type was replaced, a hand-written header was not sent, a script write could not be saved, an
  * encrypted local value was ignored because the shared environment no longer marks it secret, a
  * hand-edited workspace HTTP setting was invalid and its default was used. Cookie advisories
  * belong to the Cookies section, decoding ones to the size indicator, and variable / query
@@ -19,6 +20,8 @@ type NoticeWarning = Extract<
     code:
       | 'COOKIE_JAR_UNAVAILABLE'
       | 'TLS_MATERIAL_UNAVAILABLE'
+      | 'TLS_CLIENT_CERT_AMBIGUOUS'
+      | 'TLS_PASSPHRASE_UNRESOLVED'
       | 'HTTP2_DOWNGRADED'
       | 'CONTENT_TYPE_REPLACED'
       | 'HEADER_NOT_SENT'
@@ -31,6 +34,8 @@ type NoticeWarning = Extract<
 const NOTICE_CODES: ReadonlySet<ExecutionWarning['code']> = new Set([
   'COOKIE_JAR_UNAVAILABLE',
   'TLS_MATERIAL_UNAVAILABLE',
+  'TLS_CLIENT_CERT_AMBIGUOUS',
+  'TLS_PASSPHRASE_UNRESOLVED',
   'HTTP2_DOWNGRADED',
   'CONTENT_TYPE_REPLACED',
   'HEADER_NOT_SENT',
@@ -69,6 +74,22 @@ export function ExecutionNotices({ warnings }: ExecutionNoticesProps): React.JSX
           : t('response.notices.cookieJarPersist', { reason: w.reason })
       case 'TLS_MATERIAL_UNAVAILABLE':
         return t('response.notices.tls', { reason: w.reason })
+      case 'TLS_CLIENT_CERT_AMBIGUOUS': {
+        const values = {
+          count: w.count,
+          origin: w.origin,
+          scope: t(`response.notices.tlsScope.${w.scope}`),
+          position: w.position
+        }
+        return w.file
+          ? t('response.notices.tlsClientCertAmbiguous', { ...values, file: w.file })
+          : t('response.notices.tlsClientCertAmbiguousNoFile', values)
+      }
+      case 'TLS_PASSPHRASE_UNRESOLVED':
+        return t('response.notices.tlsPassphraseUnresolved', {
+          count: w.names.length,
+          names: w.names.map((n) => `"${n}"`).join(', ')
+        })
       case 'HTTP2_DOWNGRADED':
         return t('response.notices.http2Downgraded')
       case 'CONTENT_TYPE_REPLACED':

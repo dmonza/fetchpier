@@ -6,7 +6,7 @@ import { importPostman, isPostmanCollection } from './postman'
 import { serializeRequest } from '@shared/lib/http-serializer'
 import { splitUrlAndParams } from '@shared/lib/query-string'
 import { parseHttpFile } from '../../requests/parser'
-import type { MultipartPart } from '@shared/types'
+import type { MultipartPart, SchemaImportWarning } from '@shared/types'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const FIXTURES = join(here, '__fixtures__', 'postman')
@@ -337,6 +337,38 @@ describe('importPostman — malformed and edge inputs', () => {
     })
   })
 
+  // ISS-0187: the root's variables come first, then the items depth-first in document order.
+  it('resolves duplicate variable keys root first, then items depth-first in document order', () => {
+    const payload = JSON.stringify({
+      info: { name: 'X', schema: POSTMAN_V21_SCHEMA },
+      variable: [{ key: 'token', value: 'from-root' }],
+      item: [
+        {
+          name: 'A',
+          variable: [{ key: 'token', value: 'from-A' }],
+          item: [
+            {
+              name: 'A1',
+              variable: [{ key: 'baseUrl', value: 'https://nested.example.com' }],
+              item: []
+            }
+          ]
+        },
+        {
+          name: 'B',
+          variable: [{ key: 'baseUrl', value: 'https://sibling.example.com' }],
+          item: []
+        }
+      ]
+    })
+    const { schema } = importPostman(payload)
+    expect(schema.envVariables).toEqual({
+      token: 'from-root',
+      // A1 (nested in the first folder) is visited before its parent's next sibling B.
+      baseUrl: 'https://nested.example.com'
+    })
+  })
+
   it('skips items with no request at all', () => {
     const payload = JSON.stringify({
       info: { name: 'X', schema: POSTMAN_V21_SCHEMA },
@@ -543,6 +575,79 @@ describe('importPostman — form-data bodies', () => {
     const loaded = parseHttpFile(text).requests[0]
     expect(loaded.bodyType).toBe('multipart-form')
     expect(shape(loaded.multipartParts)).toEqual(shape(state.multipartParts))
+  })
+
+  describe('line breaks in a key or content type (ISS-0191)', () => {
+    /** Serializes the imported request and parses it back, as the writer and the next load do. */
+    function roundTrip(formdata: unknown[]) {
+      const { schema, warnings } = importFormData(formdata)
+      const state = schema.operations[0].editorState
+      const loaded = parseHttpFile(serializeRequest(state)).requests
+      return { state, warnings, loaded }
+    }
+
+    const lineBreakWarnings = (warnings: SchemaImportWarning[]) =>
+      warnings.filter((w) => w.kind === 'other' && w.message.includes('line break'))
+
+    it('skips an enabled entry whose key holds LF, keeps the request and the other parts', () => {
+      const { state, warnings, loaded } = roundTrip([
+        { key: 'a\nb', value: '1' },
+        { key: 'c', value: '2' }
+      ])
+      expect(shape(state.multipartParts)).toEqual([
+        { kind: 'text', name: 'c', value: '2', contentType: undefined, disabled: false }
+      ])
+      const w = lineBreakWarnings(warnings)
+      expect(w).toHaveLength(1)
+      expect(w[0].message).toContain('"a\\nb"')
+      expect(w[0].message).toContain('entry 1')
+      expect(w[0].message).not.toMatch(/[\r\n]/)
+      expect(w[0].location).toBe('/Upload')
+      expect(loaded).toHaveLength(1)
+      expect(shape(loaded[0].multipartParts)).toEqual(shape(state.multipartParts))
+    })
+
+    it('skips a disabled entry whose key holds LF instead of writing a split marker line', () => {
+      const { state, warnings, loaded } = roundTrip([
+        { key: 'x', value: '0' },
+        { key: 'a\nb', value: '1', disabled: true }
+      ])
+      expect(shape(state.multipartParts).map((p) => p.name)).toEqual(['x'])
+      const w = lineBreakWarnings(warnings)
+      expect(w).toHaveLength(1)
+      expect(w[0].message).toContain('entry 2')
+      expect(shape(loaded[0].multipartParts)).toEqual(shape(state.multipartParts))
+    })
+
+    it('skips an entry whose key holds a lone CR', () => {
+      const { state, warnings } = roundTrip([{ key: 'a\rb', value: '1' }])
+      expect(state.multipartParts).toEqual([])
+      expect(lineBreakWarnings(warnings)).toHaveLength(1)
+    })
+
+    it('skips a file entry whose key holds a line break with no placeholder warning', () => {
+      const { state, warnings } = roundTrip([{ key: 'up\nload', type: 'file', src: '/tmp/x' }])
+      expect(state.multipartParts).toEqual([])
+      expect(warnings.some((w) => w.kind === 'body-binary-placeholder')).toBe(false)
+      expect(lineBreakWarnings(warnings)).toHaveLength(1)
+    })
+
+    it('drops a content type holding a line break, keeps the part, and adds no forged part', () => {
+      const { state, warnings, loaded } = roundTrip([
+        { key: 'a', value: '1', contentType: 'text/plain\n# @multipart-part name=z type=text' },
+        { key: 'b', value: '2', contentType: 'application/json\r' }
+      ])
+      expect(shape(state.multipartParts)).toEqual([
+        { kind: 'text', name: 'a', value: '1', contentType: undefined, disabled: false },
+        { kind: 'text', name: 'b', value: '2', contentType: undefined, disabled: false }
+      ])
+      const w = lineBreakWarnings(warnings)
+      expect(w).toHaveLength(2)
+      expect(w[0].message).toContain('"a"')
+      expect(w[0].message).toContain('content type')
+      expect(w.every((x) => !/[\r\n]/.test(x.message))).toBe(true)
+      expect(shape(loaded[0].multipartParts)).toEqual(shape(state.multipartParts))
+    })
   })
 })
 

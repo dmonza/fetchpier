@@ -45,7 +45,7 @@ import { openCookieSession, type CookieRejection, type CookieSession } from './c
 import { snapshotFromSetCookie } from './cookie-store'
 import { encodeMultipart } from './multipart-encoder'
 import { readBinary } from './binary-store'
-import type { ResolvedTlsMaterial } from '../tls/resolve'
+import type { ResolvedTlsMaterial, TlsNotice } from '../tls/resolve'
 import { secretLogMask, type SecretMasker } from '../secrets/markers'
 import { CoreError } from '../shared/context'
 import { describeError } from '../shared/describe-error'
@@ -93,13 +93,14 @@ export interface ExecuteOptions {
   revealResponse?: boolean
   /**
    * Adapter-bound TLS resolver. `onWarning` receives a plain-language reason when
-   * configured material cannot be applied; it becomes a `TLS_MATERIAL_UNAVAILABLE`
-   * advisory on the result.
+   * configured material cannot be applied, which becomes a `TLS_MATERIAL_UNAVAILABLE`
+   * advisory on the result, or a `TlsAdvisoryWarning` about material that was
+   * presented, which is added as is.
    */
   resolveTls?: (
     url: string,
     environment: Record<string, string>,
-    onWarning?: (reason: string) => void
+    onWarning?: (notice: TlsNotice) => void
   ) => Promise<ResolvedTlsMaterial | undefined>
   onCookiesCaptured?: (environmentId: string) => void
   /**
@@ -769,10 +770,16 @@ export async function execute(
     ? { ...variables, ...activeSecrets.scriptEnvironment }
     : variables
   const tlsReasons = new Set<string>()
-  const warnTls = (reason: string): void => {
-    if (tlsReasons.has(reason)) return
-    tlsReasons.add(reason)
-    pushTransportWarning({ code: 'TLS_MATERIAL_UNAVAILABLE', reason })
+  // A string is material the resolver dropped; an object is an advisory about
+  // material it presented (ISS-0152) and keeps its own code. Each once per send:
+  // redirect hops resolve again.
+  const warnTls = (notice: TlsNotice): void => {
+    const key = typeof notice === 'string' ? notice : JSON.stringify(notice)
+    if (tlsReasons.has(key)) return
+    tlsReasons.add(key)
+    pushTransportWarning(
+      typeof notice === 'string' ? { code: 'TLS_MATERIAL_UNAVAILABLE', reason: notice } : notice
+    )
   }
   const resolveTlsFor = async (url: string): Promise<ResolvedTlsMaterial | undefined> => {
     if (!resolveTls) return undefined

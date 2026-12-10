@@ -12,7 +12,7 @@
  * - The removed `--cacert` flag is rejected as an unknown option (CA-11).
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import https from 'node:https'
@@ -290,6 +290,33 @@ describe('--tls-config: certificates that are not shared with the workspace', ()
       exitCode: EXIT.USAGE
     })
     expect(mtls.seen).toEqual([])
+  })
+
+  it('CLI-126 runs a file wrapped as in the settings file, and says so in the report', async () => {
+    const ws = makeWorkspace(false)
+    const tlsConfig = makeRunConfig(JSON.stringify({ tls: { clientCertificates: [pem('mine')] } }))
+    const json = join(ws, 'report.json')
+
+    const summary = await executeRun(
+      {
+        paths: ['requests/who.http'],
+        workspace: ws,
+        insecure: true,
+        tlsConfig,
+        reporters: [{ type: 'json', output: json }]
+      },
+      { cwd: ws, env: {}, reporterContext: silentCtx }
+    )
+
+    expect(summary.summary.requests.passed).toBe(1)
+    expect(summary.summary.requests.failed).toBe(0)
+    expect(mtls.seen).toEqual([null])
+    const report = JSON.parse(readFileSync(json, 'utf-8')) as { warnings?: { message: string }[] }
+    const messages = (report.warnings ?? []).map((w) => w.message)
+    expect(messages).toEqual([
+      expect.stringContaining(`--tls-config: ${tlsConfig}: no TLS material`),
+      expect.stringContaining('wrapped in "tls"')
+    ])
   })
 })
 

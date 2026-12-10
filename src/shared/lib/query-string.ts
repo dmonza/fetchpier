@@ -1,5 +1,11 @@
 import type { KeyValuePair, QueryDecodeWarning } from '../types'
-import { createTokenRegex, mapTokenLiterals, mapTokenLiteralsSafe } from './token-grammar'
+import {
+  createTokenRegex,
+  indexOutsideTokens,
+  mapTokenLiterals,
+  mapTokenLiteralsSafe,
+  splitOutsideTokens
+} from './token-grammar'
 
 /**
  * URL ↔ structured-query primitives shared by the renderer (load path), the
@@ -51,6 +57,10 @@ function cut(rawUrl: string, at: number): { url: string; fragment: string } {
  * back before it, and the engine drops it before sending: a fragment is never
  * part of the request target (RFC 9112 §3.2).
  *
+ * Token-aware cuts (ISS-0189): the query is split on each `&` and each pair on
+ * its first `=` outside `{{variable}}` tokens only, so a token whose name holds
+ * either stays one token, as the shared grammar (and resolution) reads it.
+ *
  * Token-aware decode (REQ-0080 §6.4): only literal segments are percent-decoded;
  * `{{variable}}` tokens pass through verbatim, so a token containing a literal
  * `%` (e.g. `{{a%41b}}` / `{{a%b}}`) is never mangled or made to throw on load.
@@ -82,12 +92,12 @@ export function splitUrlAndParams(rawUrl: string): {
 
   let idx = 0
   const warnings: QueryDecodeWarning[] = []
-  const params: KeyValuePair[] = queryString
-    .split('&')
+  // Both cuts skip {{tokens}} (ISS-0189): a variable name may hold `&` or `=`.
+  const params: KeyValuePair[] = splitOutsideTokens(queryString, '&')
     .filter(Boolean)
     .map((pair) => {
       const position = idx++
-      const eqIdx = pair.indexOf('=')
+      const eqIdx = indexOutsideTokens(pair, '=')
       const rawKey = eqIdx === -1 ? pair : pair.slice(0, eqIdx)
       const rawValue = eqIdx === -1 ? '' : pair.slice(eqIdx + 1)
       // REQ-0113 §6.6: the grammar no longer throws — it reports. The degradation
@@ -142,7 +152,8 @@ function decodeFormLiteral(literal: string): string {
 
 /**
  * Splits an `application/x-www-form-urlencoded` body into enabled fields: on `&`
- * (empty pairs dropped), then on the first `=`. The one form decoder, shared by
+ * (empty pairs dropped), then on the first `=`; both cuts skip `{{tokens}}`, as in
+ * {@link splitUrlAndParams} (ISS-0189). The one form decoder, shared by
  * the desktop load path, the history Open builder and the core's fallback for a
  * raw form body (the CLI shape) — the form-body twin of {@link splitUrlAndParams}.
  *
@@ -154,11 +165,10 @@ function decodeFormLiteral(literal: string): string {
  */
 export function splitFormBody(body: string): KeyValuePair[] {
   let fieldId = 0
-  return body
-    .split('&')
+  return splitOutsideTokens(body, '&')
     .filter(Boolean)
     .map((pair) => {
-      const eqIdx = pair.indexOf('=')
+      const eqIdx = indexOutsideTokens(pair, '=')
       const key = mapTokenLiterals(eqIdx === -1 ? pair : pair.slice(0, eqIdx), decodeFormLiteral)
       const value = eqIdx === -1 ? '' : mapTokenLiterals(pair.slice(eqIdx + 1), decodeFormLiteral)
       return { id: `f-${fieldId++}`, key, value, enabled: true }

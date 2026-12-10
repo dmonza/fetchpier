@@ -425,6 +425,15 @@
       "cookieJarRead": "No se pudo leer el cookie jar: el request se envió sin las cookies guardadas ({{reason}}).",
       "cookieJarPersist": "No se pudo guardar el cookie jar: las cookies de esta respuesta no se almacenaron ({{reason}}).",
       "tls": "TLS: {{reason}}. El request se envió sin ese material.",
+      "tlsClientCertAmbiguous": "TLS: {{count}} certificados de cliente coinciden por igual con {{origin}} en los {{scope}}; se presentó la entrada {{position}} de esa lista ({{file}}). Eliminá o acotá los duplicados para elegir cuál.",
+      "tlsClientCertAmbiguousNoFile": "TLS: {{count}} certificados de cliente coinciden por igual con {{origin}} en los {{scope}}; se presentó la entrada {{position}} de esa lista. Eliminá o acotá los duplicados para elegir cuál.",
+      "tlsPassphraseUnresolved_one": "TLS: el certificado de cliente se presentó con una passphrase sin resolver: {{names}} no tiene valor en este entorno.",
+      "tlsPassphraseUnresolved_other": "TLS: el certificado de cliente se presentó con una passphrase sin resolver: {{names}} no tienen valor en este entorno.",
+      "tlsScope": {
+        "workspace": "certificados del workspace",
+        "app": "certificados globales",
+        "run": "certificados indicados para esta ejecución"
+      },
       "http2Downgraded": "Se pidió HTTP/2 sobre HTTP sin TLS; se usó HTTP/1.1.",
       "contentTypeReplaced": "Tu header Content-Type se reemplazó por el de multipart (lleva el boundary).",
       "headerNotSentExpect": "El header {{name}} no se envió: el handshake 100-continue no está soportado.",
@@ -1133,6 +1142,8 @@
     "title": "Cambios sin guardar",
     "message": "Los siguientes tabs tienen cambios sin guardar:",
     "unsavedLabel": "(nuevo, sin guardar)",
+    "conflictLabel": "(cambió en el disco)",
+    "conflictNotice": "Otra herramienta cambió los archivos marcados “cambió en el disco”. Guardar no los sobrescribe: se guardan los demás tabs y no se cierra nada hasta que elijas “Recargar del disco” o “Conservar mis cambios” en cada uno.",
     "saveAndClose": "Guardar todo y cerrar",
     "closeWithoutSaving": "Cerrar sin guardar",
     "cancel": "Cancelar"

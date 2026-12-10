@@ -19,7 +19,13 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import * as tls from 'node:tls'
-import type { ClientCertPreview, TlsScope, TlsScopeSettings } from '@shared/types'
+import type {
+  ClientCertPreview,
+  TlsAdvisoryWarning,
+  TlsClientCertAmbiguousWarning,
+  TlsScope,
+  TlsScopeSettings
+} from '@shared/types'
 import { assertSafeIdentifier } from '../workspace/safe-path'
 import { loadHttpSettings } from '../workspace/settings-store'
 import { extractVariableNames, resolveString } from '../requests/variables'
@@ -81,13 +87,20 @@ export interface ResolveTlsContext {
    */
   resolvePassphraseSecrets?: (names: string[]) => Promise<Record<string, string>>
   /**
-   * Receives a plain-language reason whenever configured material cannot be
-   * applied (an unreadable CA or client certificate, a passphrase reference with
-   * no value). The send proceeds without it. The resolver never writes to the
-   * process console — the adapter turns this into an advisory.
+   * Receives every TLS notice. A string is a plain-language reason why configured
+   * material could not be applied (an unreadable CA or client certificate); the
+   * send proceeds without it. An object is an advisory about material that *was*
+   * presented (same-tier ambiguity, unresolved passphrase reference). The resolver
+   * never writes to the process console — the adapter turns this into an advisory.
    */
-  onWarning?: (reason: string) => void
+  onWarning?: (notice: TlsNotice) => void
 }
+
+/**
+ * What the resolver reports: a string for material it dropped (the send gets a
+ * `TLS_MATERIAL_UNAVAILABLE`), or a {@link TlsAdvisoryWarning} pushed as is.
+ */
+export type TlsNotice = string | TlsAdvisoryWarning
 
 function normaliseTls(value: TlsScopeSettings | undefined): TlsScopeSettings {
   if (!value) return { caCertificates: [], clientCertificates: [] }
@@ -207,11 +220,9 @@ async function resolvePassphrase(
   }
   const resolved = resolveString(pass, env)
   if (resolved.unresolved.length > 0) {
-    ctx.onWarning?.(
-      `the client certificate passphrase references ${resolved.unresolved
-        .map((n) => `"${n}"`)
-        .join(', ')}, which has no value in this environment`
-    )
+    // The certificate is still presented, with the reference text as passphrase:
+    // an advisory of its own, not dropped material. Names only, never a value.
+    ctx.onWarning?.({ code: 'TLS_PASSPHRASE_UNRESOLVED', names: resolved.unresolved })
   }
   return resolved.value
 }
@@ -253,10 +264,15 @@ export async function resolveRequestTls(
     return (material.ca?.length ?? 0) > tls.rootCertificates.length ? material : {}
   }
 
+  // The tie is reported only once the winner is loaded: a send that ends up
+  // without the certificate must not also say which entry was presented.
+  let ambiguity: TlsClientCertAmbiguousWarning | undefined
   const match = matchClientCertificate(
     url,
     buildClientCandidates(workspaceScope, appScope, runScope),
-    ctx.onWarning
+    (advisory) => {
+      ambiguity = advisory
+    }
   )
   if (!match) return material
 
@@ -281,6 +297,7 @@ export async function resolveRequestTls(
   const passphrase = await resolvePassphrase(match, environment, ctx)
   if (passphrase !== undefined) material.passphrase = passphrase
 
+  if (ambiguity) ctx.onWarning?.(ambiguity)
   return material
 }
 

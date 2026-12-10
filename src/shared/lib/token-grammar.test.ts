@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { createTokenRegex, mapTokenLiterals, mapTokenLiteralsSafe } from './token-grammar'
+import {
+  createTokenRegex,
+  indexOutsideTokens,
+  mapTokenLiterals,
+  mapTokenLiteralsSafe,
+  splitOutsideTokens
+} from './token-grammar'
 
 /** Collects the verbatim token substrings the regex recognizes in `input`. */
 function tokensFrom(input: string): string[] {
@@ -139,5 +145,54 @@ describe('grammar symmetry (REQ-0080 §9.2)', () => {
     // character set the serializer/loader preserve must still equal the
     // resolver's token set exactly.
     expect(preservedBy(input).join('')).toEqual(tokensFrom(input).join(''))
+  })
+})
+
+// ISS-0189: the query and form splitters cut on `&` and on the first `=`. A
+// token's name may hold either, so a cut is made only in a literal run.
+describe('indexOutsideTokens', () => {
+  it('finds the first occurrence when there is no token', () => {
+    expect(indexOutsideTokens('a=b=c', '=')).toBe(1)
+    expect(indexOutsideTokens('abc', '=')).toBe(-1)
+    expect(indexOutsideTokens('', '=')).toBe(-1)
+  })
+
+  it('skips an occurrence inside a token and finds the next literal one', () => {
+    expect(indexOutsideTokens('{{k=1}}=v', '=')).toBe(7)
+    expect(indexOutsideTokens('{{k=1}}', '=')).toBe(-1)
+    expect(indexOutsideTokens('q={{a=b}}', '=')).toBe(1)
+    expect(indexOutsideTokens('{{a}}{{b=c}}x=', '=')).toBe(13)
+  })
+
+  it('cuts inside braces that are not a token, as the grammar defines it', () => {
+    expect(indexOutsideTokens('{{}}=v', '=')).toBe(4)
+    expect(indexOutsideTokens('{{k=1', '=')).toBe(3)
+    expect(indexOutsideTokens('{k=1}', '=')).toBe(2)
+  })
+})
+
+describe('splitOutsideTokens', () => {
+  it('is a plain split when there is no token', () => {
+    expect(splitOutsideTokens('a&b&c', '&')).toEqual(['a', 'b', 'c'])
+    expect(splitOutsideTokens('&a&&b&', '&')).toEqual(['', 'a', '', 'b', ''])
+    expect(splitOutsideTokens('', '&')).toEqual([''])
+  })
+
+  it('never cuts inside a token', () => {
+    expect(splitOutsideTokens('q={{a&b}}&x=1', '&')).toEqual(['q={{a&b}}', 'x=1'])
+    expect(splitOutsideTokens('{{a&b}}', '&')).toEqual(['{{a&b}}'])
+    expect(splitOutsideTokens('{{a&b}}&{{c&d}}', '&')).toEqual(['{{a&b}}', '{{c&d}}'])
+    expect(splitOutsideTokens('a&{{x}}b&c', '&')).toEqual(['a', '{{x}}b', 'c'])
+  })
+
+  it('cuts inside braces that are not a token', () => {
+    expect(splitOutsideTokens('{{a&b}&c', '&')).toEqual(['{{a', 'b}', 'c'])
+    expect(splitOutsideTokens('{{}}&x', '&')).toEqual(['{{}}', 'x'])
+  })
+
+  it('gives back the input when the pieces are joined', () => {
+    for (const s of ['a&{{b&c}}&&d', '{{x&y}}', '&{{&}}&', '{{a{{b&c}}}}&d']) {
+      expect(splitOutsideTokens(s, '&').join('&')).toBe(s)
+    }
   })
 })

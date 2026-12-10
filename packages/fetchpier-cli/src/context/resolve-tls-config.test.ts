@@ -61,14 +61,14 @@ describe('resolveTlsConfig', () => {
     })
 
     const viaEnv = await resolveTlsConfig({ env: { FETCHPIER_TLS_CONFIG: fromEnv }, cwd: dir })
-    expect(viaEnv?.settings.clientCertificates[0].host).toBe('env.example.com')
+    expect(viaEnv?.material.settings.clientCertificates[0].host).toBe('env.example.com')
 
     const both = await resolveTlsConfig({
       flag: fromFlag,
       env: { FETCHPIER_TLS_CONFIG: fromEnv },
       cwd: dir
     })
-    expect(both?.settings.clientCertificates[0].host).toBe('flag.example.com')
+    expect(both?.material.settings.clientCertificates[0].host).toBe('flag.example.com')
   })
 
   it('resolves a relative path against the working directory; files live next to the file', async () => {
@@ -80,7 +80,7 @@ describe('resolveTlsConfig', () => {
 
     const resolved = await resolveTlsConfig({ flag: 'local-tls/tls.json', env: {}, cwd: dir })
 
-    expect(resolved?.certsDir).toBe(join(dir, 'local-tls'))
+    expect(resolved?.material.certsDir).toBe(join(dir, 'local-tls'))
   })
 
   it('fills the fields the workspace format requires and a hand-written file may omit', async () => {
@@ -88,7 +88,7 @@ describe('resolveTlsConfig', () => {
 
     const resolved = await resolveTlsConfig({ flag: path, env: {}, cwd: dir })
 
-    expect(resolved?.settings).toEqual({
+    expect(resolved?.material.settings).toEqual({
       caCertificates: [],
       clientCertificates: [
         {
@@ -122,7 +122,7 @@ describe('resolveTlsConfig', () => {
 
     const resolved = await resolveTlsConfig({ flag: path, env: {}, cwd: dir })
 
-    expect(resolved?.settings.clientCertificates[0]).toMatchObject({
+    expect(resolved?.material.settings.clientCertificates[0]).toMatchObject({
       id: 'mine',
       port: 8443,
       type: 'pfx',
@@ -130,7 +130,7 @@ describe('resolveTlsConfig', () => {
       passphrase: '{{p}}',
       disabled: true
     })
-    expect(resolved?.settings.caCertificates).toEqual([{ id: 'corp', file: 'corp.pem' }])
+    expect(resolved?.material.settings.caCertificates).toEqual([{ id: 'corp', file: 'corp.pem' }])
   })
 
   it('names the source and the path when the file does not exist', async () => {
@@ -175,5 +175,132 @@ describe('resolveTlsConfig', () => {
     })
     expect(message).toContain('--tls-config')
     expect(message).not.toContain(PASSPHRASE)
+  })
+})
+
+/**
+ * ISS-0149 — a file that holds no TLS list, unknown keys or the settings-file
+ * wrapper is still accepted (the workspace block is just as lenient; refusing it
+ * would change the file contract), but the run is told, naming the file and the
+ * keys and never a value.
+ */
+describe('resolveTlsConfig advisories', () => {
+  const pfx = { host: 'api.example.com', type: 'pfx', pfxFile: 'ci.pfx', passphrase: PASSPHRASE }
+  const EMPTY = { clientCertificates: [], caCertificates: [] }
+
+  const resolveFile = async (content: unknown) => {
+    const path = write('tls.json', content)
+    const resolved = await resolveTlsConfig({ flag: path, env: {}, cwd: dir })
+    if (!resolved) throw new Error('expected run material')
+    for (const a of resolved.advisories) {
+      expect(a.startsWith(`--tls-config: ${path}: `)).toBe(true)
+      expect(a).not.toContain(PASSPHRASE)
+    }
+    return { path, ...resolved }
+  }
+
+  it.each([
+    ['client certificates only', { clientCertificates: [cert()] }],
+    ['CAs only', { caCertificates: [{ file: 'corp.pem' }] }],
+    ['both lists, empty', { clientCertificates: [], caCertificates: [] }]
+  ])('gives none for a file with %s', async (_case, content) => {
+    expect((await resolveFile(content)).advisories).toEqual([])
+  })
+
+  it('says an empty object holds no TLS material, and keeps it an empty block', async () => {
+    const { advisories, material } = await resolveFile({})
+
+    expect(material.settings).toEqual(EMPTY)
+    expect(advisories).toHaveLength(1)
+    expect(advisories[0]).toContain('no TLS material')
+    expect(advisories[0]).toContain('"clientCertificates"')
+    expect(advisories[0]).toContain('"caCertificates"')
+  })
+
+  it('points at the "tls" wrapper copied from the settings file, without calling it unknown', async () => {
+    const { advisories, material } = await resolveFile({ tls: { clientCertificates: [pfx] } })
+
+    expect(material.settings).toEqual(EMPTY)
+    expect(advisories).toHaveLength(2)
+    expect(advisories[0]).toContain('no TLS material')
+    expect(advisories[1]).toContain('wrapped in "tls"')
+    expect(advisories[1]).toContain('top level')
+    expect(advisories.join('\n')).not.toContain('unknown')
+  })
+
+  it('names a misspelled list as an unknown key', async () => {
+    const { advisories, material } = await resolveFile({ clientCertificate: [pfx] })
+
+    expect(material.settings).toEqual(EMPTY)
+    expect(advisories).toHaveLength(2)
+    expect(advisories[0]).toContain('no TLS material')
+    expect(advisories[1]).toContain('unknown key "clientCertificate"')
+  })
+
+  it('reports each case once for a settings-shaped file with a top-level "tls"', async () => {
+    const { advisories } = await resolveFile({
+      timeoutMs: 30000,
+      followRedirects: true,
+      tls: { caCertificates: [{ file: 'corp.pem' }] }
+    })
+
+    expect(advisories).toHaveLength(3)
+    expect(advisories[0]).toContain('no TLS material')
+    expect(advisories[1]).toContain('unknown keys "timeoutMs", "followRedirects"')
+    expect(advisories[1]).not.toContain('"tls"')
+    expect(advisories[2]).toContain('wrapped in "tls"')
+  })
+
+  it('points at "http.tls" for a whole workspace settings file', async () => {
+    const { advisories } = await resolveFile({
+      version: 1,
+      http: { timeoutMs: 30000, tls: { clientCertificates: [pfx] } }
+    })
+
+    expect(advisories).toHaveLength(3)
+    expect(advisories[0]).toContain('no TLS material')
+    expect(advisories[1]).toContain('unknown key "version"')
+    expect(advisories[1]).not.toContain('"http"')
+    expect(advisories[2]).toContain('wrapped in "http.tls"')
+  })
+
+  it('treats a "tls" or "http" member that holds no block as an ordinary unknown key', async () => {
+    const { advisories } = await resolveFile({
+      caCertificates: [],
+      tls: 'yes',
+      http: { timeoutMs: 1 }
+    })
+
+    expect(advisories).toEqual([expect.stringContaining('unknown keys "tls", "http"')])
+  })
+
+  it('names an unknown key next to a valid list, never its value', async () => {
+    const { advisories, material } = await resolveFile({
+      clientCertificates: [cert()],
+      note: PASSPHRASE
+    })
+
+    expect(material.settings.clientCertificates).toHaveLength(1)
+    expect(advisories).toEqual([expect.stringContaining('unknown key "note"')])
+  })
+
+  it('escapes control characters in a key name and cuts a very long one', async () => {
+    const long = 'k'.repeat(200)
+    const { advisories } = await resolveFile({ caCertificates: [], '\u001b[31mred': 1, [long]: 2 })
+
+    expect(advisories).toHaveLength(1)
+    expect(advisories[0]).not.toContain('\u001b')
+    expect(advisories[0]).toContain('\\u001b[31mred')
+    expect(advisories[0]).not.toContain(long)
+    expect(advisories[0]).toContain(`"${'k'.repeat(64)}…"`)
+  })
+
+  it('names the variable when the file comes from FETCHPIER_TLS_CONFIG', async () => {
+    const path = write('env.json', {})
+    const resolved = await resolveTlsConfig({ env: { FETCHPIER_TLS_CONFIG: path }, cwd: dir })
+
+    expect(resolved?.advisories).toEqual([
+      expect.stringMatching(new RegExp(`^FETCHPIER_TLS_CONFIG: .*env\\.json: no TLS material`))
+    ])
   })
 })

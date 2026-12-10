@@ -85,6 +85,42 @@ describe('ExecutionNotices', () => {
     expect(el.textContent).toBe('')
   })
 
+  // ISS-0152: advisories about a certificate that was presented have their own
+  // messages; only dropped material uses the "sent without it" one.
+  it('tells a same-tier tie and an unresolved passphrase apart from dropped material', () => {
+    const warnings: ExecutionWarning[] = [
+      {
+        code: 'TLS_CLIENT_CERT_AMBIGUOUS',
+        origin: 'api.example.com:443',
+        scope: 'workspace',
+        position: 2,
+        count: 3,
+        file: 'client-1f2e.pfx'
+      },
+      {
+        code: 'TLS_CLIENT_CERT_AMBIGUOUS',
+        origin: 'a.test:443',
+        scope: 'app',
+        position: 1,
+        count: 2
+      },
+      { code: 'TLS_PASSPHRASE_UNRESOLVED', names: ['p', 'q'] },
+      { code: 'TLS_MATERIAL_UNAVAILABLE', reason: 'unreadable cert' }
+    ]
+    expect(noticeWarningsOf(warnings)).toHaveLength(4)
+    const items = [...render(<ExecutionNotices warnings={warnings} />).querySelectorAll('li')].map(
+      (li) => li.textContent
+    )
+    expect(items).toEqual([
+      'response.notices.tlsClientCertAmbiguous:{"count":3,"origin":"api.example.com:443",' +
+        '"scope":"response.notices.tlsScope.workspace","position":2,"file":"client-1f2e.pfx"}',
+      'response.notices.tlsClientCertAmbiguousNoFile:{"count":2,"origin":"a.test:443",' +
+        '"scope":"response.notices.tlsScope.app","position":1}',
+      'response.notices.tlsPassphraseUnresolved:{"count":2,"names":"\\"p\\", \\"q\\""}',
+      'response.notices.tls:{"reason":"unreadable cert"}'
+    ])
+  })
+
   // ISS-0020: a hand-edited `.fetchpier/settings.json` value of the wrong type.
   it('names an invalid workspace http setting by field, and the block when it is not an object', () => {
     const el = render(

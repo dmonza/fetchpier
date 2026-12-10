@@ -360,6 +360,41 @@ describe('execute() — advisories instead of console lines', () => {
     expect(error).not.toHaveBeenCalled()
   })
 
+  // ISS-0152: advisories about material that was presented keep their own code
+  // (never TLS_MATERIAL_UNAVAILABLE, which says the send went without it), once each.
+  it('passes the TLS advisories through as is, once each', async () => {
+    await server.forGet('/tls-advisory').thenReply(200, 'ok')
+    const ambiguous = {
+      code: 'TLS_CLIENT_CERT_AMBIGUOUS',
+      origin: 'localhost:443',
+      scope: 'workspace',
+      position: 1,
+      count: 2,
+      file: 'one.pfx'
+    } as const
+    const passphrase = { code: 'TLS_PASSPHRASE_UNRESOLVED', names: ['nope'] }
+    const result = await execute(
+      { method: 'GET', url: `${server.url}/tls-advisory`, headers: {} },
+      {
+        ...base,
+        resolveTls: async (_url, _env, onWarning) => {
+          onWarning?.({ code: 'TLS_PASSPHRASE_UNRESOLVED', names: ['nope'] })
+          onWarning?.({ ...ambiguous })
+          onWarning?.({ ...ambiguous })
+          onWarning?.('a CA could not be read')
+          return {}
+        }
+      }
+    )
+    expect(result.response?.status).toBe(200)
+    const tls = (result.warnings ?? []).filter((w) => w.code.startsWith('TLS_'))
+    expect(tls).toEqual([
+      passphrase,
+      ambiguous,
+      { code: 'TLS_MATERIAL_UNAVAILABLE', reason: 'a CA could not be read' }
+    ])
+  })
+
   it('a send that fails in transport keeps the pre-request script output and its writes', async () => {
     const result = await execute(
       {

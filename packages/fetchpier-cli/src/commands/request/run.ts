@@ -15,7 +15,8 @@ import type {
   ExecutionWarning,
   HeaderNotSentReason,
   HistoryEntry,
-  HttpRequest
+  HttpRequest,
+  TlsClientCertAmbiguousWarning
 } from '@shared/types'
 import { cliUserAgent } from '@shared/types'
 import { CLI_VERSION } from '../../version'
@@ -116,11 +117,6 @@ async function loadWorkspaceKey(
   return rawKey
 }
 
-/**
- * Spell out a non-fatal engine advisory for a human. The structured payload
- * travels alongside it (the JSON report carries `code`), so this wording is free
- * to change. Payloads name variables, cookies and hosts — never values.
- */
 /** ISS-0023 — how each reason a hand-written header was left off the wire reads. */
 const HEADER_NOT_SENT_REASON: Record<HeaderNotSentReason, string> = {
   EXPECT_UNSUPPORTED: 'was not sent; the 100-continue handshake is not supported.',
@@ -129,7 +125,20 @@ const HEADER_NOT_SENT_REASON: Record<HeaderNotSentReason, string> = {
   TRANSPORT_MANAGED: 'was not sent; the transport manages it.'
 }
 
-function describeWarning(relPath: string, w: ExecutionWarning): string {
+/** ISS-0152 — the certificate list a same-tier tie happened in. */
+const TLS_TIE_SCOPE: Record<TlsClientCertAmbiguousWarning['scope'], string> = {
+  run: '--tls-config certificates',
+  workspace: 'workspace certificates',
+  app: 'app-global certificates'
+}
+
+/**
+ * Spell out a non-fatal engine advisory for a human. The structured payload
+ * travels alongside it (the JSON report carries `code`), so this wording is free
+ * to change. Payloads name variables, cookies and hosts — never values.
+ * Exported for its test.
+ */
+export function describeWarning(relPath: string, w: ExecutionWarning): string {
   switch (w.code) {
     case 'MALFORMED_QUERY_ENCODING':
       return (
@@ -156,6 +165,18 @@ function describeWarning(relPath: string, w: ExecutionWarning): string {
         : `${relPath}: the cookie jar could not be saved; cookies set by this response were not stored (${w.reason}).`
     case 'TLS_MATERIAL_UNAVAILABLE':
       return `${relPath}: TLS: ${w.reason}; the request was sent without it.`
+    case 'TLS_CLIENT_CERT_AMBIGUOUS':
+      return (
+        `${relPath}: TLS: ${w.count} client certificates match ${w.origin} equally in the ` +
+        `${TLS_TIE_SCOPE[w.scope]}; entry ${w.position} of that list` +
+        `${w.file ? ` (${w.file})` : ''} was presented.`
+      )
+    case 'TLS_PASSPHRASE_UNRESOLVED':
+      return (
+        `${relPath}: TLS: the client certificate was presented with an unresolved passphrase: ` +
+        `${w.names.map((n) => `"${n}"`).join(', ')} ${w.names.length === 1 ? 'has' : 'have'} ` +
+        `no value in this environment.`
+      )
     case 'RESPONSE_DECODING_FAILED':
       return (
         `${relPath}: the response body could not be decoded (${w.encoding}: ${w.reason}); ` +
@@ -338,7 +359,9 @@ export async function executeRun(options: RunOptions, deps: RunDeps = {}): Promi
 
   // TLS material given for this run only (`--tls-config` / FETCHPIER_TLS_CONFIG):
   // certificates that belong to the machine or the pipeline, not the workspace.
-  // An unusable file is fatal here, before anything is sent.
+  // An unusable file is fatal here, before anything is sent; a usable one that
+  // looks mistaken (no list, unknown keys, the settings wrapper) is reported once
+  // for the run, after `runStart` (ISS-0149).
   const runTls = await resolveTlsConfig({ flag: options.tlsConfig, env, cwd })
 
   // Explicit paths resolve against cwd; with none, the target is the workspace's
@@ -383,6 +406,7 @@ export async function executeRun(options: RunOptions, deps: RunDeps = {}): Promi
       emit(reporters, (r) => r.warn(describeWarning('.fetchpier/settings.json', w), w))
     }
   }
+  for (const advisory of runTls?.advisories ?? []) emit(reporters, (r) => r.warn(advisory))
 
   // REQ-0074/0076: the CLI never re-wraps or removes orphans (that would mutate
   // the working tree in CI). Encrypted overrides under a stale keyId are ignored
@@ -513,7 +537,7 @@ export async function executeRun(options: RunOptions, deps: RunDeps = {}): Promi
           resolveTls: (url, tlsEnv, onWarning) =>
             tls.resolveRequestTls(url, tlsEnv, {
               workspacePath,
-              ...(runTls ? { run: runTls } : {}),
+              ...(runTls ? { run: runTls.material } : {}),
               resolvePassphraseSecrets: prepared.resolvePassphraseSecrets,
               ...(onWarning ? { onWarning } : {})
             }),

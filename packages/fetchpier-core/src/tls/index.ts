@@ -18,7 +18,8 @@ export type {
   ResolvedTlsMaterial,
   ResolveTlsContext,
   AppGlobalTlsMaterial,
-  RunTlsMaterial
+  RunTlsMaterial,
+  TlsNotice
 } from './resolve'
 export { matchClientCertificate } from './matcher'
 export type { CandidateScope, ClientCertCandidate, ClientCertMatch } from './matcher'

@@ -374,13 +374,46 @@ export interface CookieJarUnavailableWarning {
 
 /**
  * TLS material configured for this send could not be applied — an unreadable CA
- * or client certificate, a passphrase reference with no value, or a resolution
- * failure. The send proceeds without that material.
+ * or client certificate, or a resolution failure. The send proceeds without that
+ * material. Advisories about material that *was* presented have codes of their
+ * own ({@link TlsAdvisoryWarning}).
  */
 export interface TlsMaterialUnavailableWarning {
   code: 'TLS_MATERIAL_UNAVAILABLE'
   reason: string
 }
+
+/**
+ * Several enabled client certificates match the request equally (same
+ * specificity tier, same scope); the first in that scope's list was presented.
+ * Informational: the send carried that certificate.
+ */
+export interface TlsClientCertAmbiguousWarning {
+  code: 'TLS_CLIENT_CERT_AMBIGUOUS'
+  /** `host:port` the request targeted. */
+  origin: string
+  /** Scope of the tied entries; `run` (`--tls-config`) only on the command line. */
+  scope: TlsScope | 'run'
+  /** 1-based position of the presented entry in that scope's client-certificate list (its row in the Certificates table). */
+  position: number
+  /** How many entries tied. */
+  count: number
+  /** The presented entry's certificate or PFX file name, when it has one. */
+  file?: string
+}
+
+/**
+ * The presented client certificate's passphrase references variables with no
+ * value in the environment; the reference text was used as the passphrase.
+ * Carries the variable names, never a value.
+ */
+export interface TlsPassphraseUnresolvedWarning {
+  code: 'TLS_PASSPHRASE_UNRESOLVED'
+  names: string[]
+}
+
+/** TLS advisories about material that was presented (not dropped). */
+export type TlsAdvisoryWarning = TlsClientCertAmbiguousWarning | TlsPassphraseUnresolvedWarning
 
 /** The response declared a `Content-Encoding` that failed to decode; the body is kept as received. */
 export interface ResponseDecodingFailedWarning {
@@ -521,6 +554,8 @@ export type ExecutionWarning =
   | CookieCrossSiteWarning
   | CookieJarUnavailableWarning
   | TlsMaterialUnavailableWarning
+  | TlsClientCertAmbiguousWarning
+  | TlsPassphraseUnresolvedWarning
   | ResponseDecodingFailedWarning
   | UnsupportedContentEncodingWarning
   | Http2DowngradedWarning

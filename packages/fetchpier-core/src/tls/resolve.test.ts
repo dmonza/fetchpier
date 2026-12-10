@@ -138,8 +138,11 @@ describe('resolveRequestTls — workspace passphrase resolution (§6.1)', () => 
       { workspacePath: ws, resolvePassphraseSecrets, onWarning }
     )
     expect(material.passphrase).toBe('{{nope}}')
+    expect(material.pfx?.toString()).toBe('PFXBYTES')
     // Reported through the context, never the process console (CLI readiness).
-    expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('"nope"'))
+    // ISS-0152: as its own advisory, since the certificate was presented.
+    expect(onWarning).toHaveBeenCalledWith({ code: 'TLS_PASSPHRASE_UNRESOLVED', names: ['nope'] })
+    expect(onWarning).toHaveBeenCalledOnce()
     expect(warnSpy).not.toHaveBeenCalled()
     warnSpy.mockRestore()
   })
@@ -173,6 +176,44 @@ describe('resolveRequestTls — workspace passphrase resolution (§6.1)', () => 
     )
     expect(material.passphrase).toBe('plain-literal')
     expect(resolvePassphraseSecrets).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveRequestTls — same-tier ambiguity (ISS-0152)', () => {
+  const tied = (id: string, pfxFile: string) => ({ ...pfxCert(null), id, pfxFile })
+
+  it('presents the first entry and reports the tie as an advisory, not as dropped material', async () => {
+    const ws = await makeWorkspace(
+      { caCertificates: [], clientCertificates: [tied('one', 'one.pfx'), tied('two', 'two.pfx')] },
+      { 'one.pfx': 'ONE', 'two.pfx': 'TWO' }
+    )
+    const onWarning = vi.fn()
+    const material = await resolveRequestTls(URL_MATCH, {}, { workspacePath: ws, onWarning })
+    expect(material.pfx?.toString()).toBe('ONE')
+    expect(onWarning.mock.calls).toEqual([
+      [
+        {
+          code: 'TLS_CLIENT_CERT_AMBIGUOUS',
+          origin: 'api.example.com:443',
+          scope: 'workspace',
+          position: 1,
+          count: 2,
+          file: 'one.pfx'
+        }
+      ]
+    ])
+  })
+
+  it('does not claim the entry was presented when its file cannot be read', async () => {
+    const ws = await makeWorkspace(
+      { caCertificates: [], clientCertificates: [tied('one', 'one.pfx'), tied('two', 'two.pfx')] },
+      { 'two.pfx': 'TWO' }
+    )
+    const onWarning = vi.fn()
+    const material = await resolveRequestTls(URL_MATCH, {}, { workspacePath: ws, onWarning })
+    expect(material.pfx).toBeUndefined()
+    expect(onWarning).toHaveBeenCalledOnce()
+    expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('was not presented'))
   })
 })
 

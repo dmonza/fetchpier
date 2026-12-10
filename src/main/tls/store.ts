@@ -55,8 +55,8 @@ export function resolveTlsForUrl(
   ctx: {
     workspacePath: string | null
     resolvePassphraseSecrets?: (names: string[]) => Promise<Record<string, string>>
-    /** Material that could not be applied — becomes a send advisory. */
-    onWarning?: (reason: string) => void
+    /** Material that could not be applied (a reason) or an advisory about material presented — becomes a send advisory. */
+    onWarning?: (notice: coreTls.TlsNotice) => void
   }
 ): Promise<coreTls.ResolvedTlsMaterial> {
   return coreTls.resolveRequestTls(url, environment, {

@@ -425,6 +425,15 @@
       "cookieJarRead": "The cookie jar could not be read, so the request was sent without stored cookies ({{reason}}).",
       "cookieJarPersist": "The cookie jar could not be saved; cookies set by this response were not stored ({{reason}}).",
       "tls": "TLS: {{reason}}. The request was sent without it.",
+      "tlsClientCertAmbiguous": "TLS: {{count}} client certificates match {{origin}} equally in the {{scope}}; entry {{position}} of that list ({{file}}) was presented. Remove or narrow the duplicates to choose which one.",
+      "tlsClientCertAmbiguousNoFile": "TLS: {{count}} client certificates match {{origin}} equally in the {{scope}}; entry {{position}} of that list was presented. Remove or narrow the duplicates to choose which one.",
+      "tlsPassphraseUnresolved_one": "TLS: the client certificate was presented with an unresolved passphrase: {{names}} has no value in this environment.",
+      "tlsPassphraseUnresolved_other": "TLS: the client certificate was presented with an unresolved passphrase: {{names}} have no value in this environment.",
+      "tlsScope": {
+        "workspace": "workspace certificates",
+        "app": "global certificates",
+        "run": "certificates given for this run"
+      },
       "http2Downgraded": "HTTP/2 was requested over plain HTTP; HTTP/1.1 was used.",
       "contentTypeReplaced": "Your Content-Type header was replaced by the multipart one (it carries the boundary).",
       "headerNotSentExpect": "The {{name}} header was not sent: the 100-continue handshake is not supported.",
@@ -1133,6 +1142,8 @@
     "title": "Unsaved changes",
     "message": "The following tabs have unsaved changes:",
     "unsavedLabel": "(new, not saved)",
+    "conflictLabel": "(changed on disk)",
+    "conflictNotice": "Another tool changed the files marked “changed on disk”. Save does not overwrite them: the other tabs are saved, and nothing closes until you choose “Reload from disk” or “Keep my edits” in each one.",
     "saveAndClose": "Save all and close",
     "closeWithoutSaving": "Close without saving",
     "cancel": "Cancel"

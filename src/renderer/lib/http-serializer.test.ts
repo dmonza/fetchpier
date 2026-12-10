@@ -179,7 +179,24 @@ describe('computeEditableUrl', () => {
   // syntax (and their neighbours), split(edit(base, params)) gives back the
   // enabled keyed params exactly — key, value and the value-less flag.
   it('round-trips through splitUrlAndParams for values with &, =, %, %XX and #', () => {
-    const pieces = ['a', '&', '=', '%', '%41', '%25', '#', ' ', '+', '?', '{{v}}', '{{a%b}}', 'é']
+    // `{{a&b}}` / `{{k=1}}`: a token whose name holds split syntax stays whole (ISS-0189).
+    const pieces = [
+      'a',
+      '&',
+      '=',
+      '%',
+      '%41',
+      '%25',
+      '#',
+      ' ',
+      '+',
+      '?',
+      '{{v}}',
+      '{{a%b}}',
+      '{{a&b}}',
+      '{{k=1}}',
+      'é'
+    ]
     const words: string[] = ['']
     for (const p of pieces) words.push(p, `x${p}`, `${p}y`)
     for (const p of pieces) for (const q of pieces) words.push(p + q)

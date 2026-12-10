@@ -60,6 +60,21 @@ describe('URL assembly — adapter parity (REQ-0081 CA-01/CA-02)', () => {
     expect(desktopRes.request?.url).not.toContain('{{')
   })
 
+  // ISS-0189: a variable name may hold `&` or `=`; the split must not cut its token.
+  it('a variable whose name holds `&` or `=` resolves in the query from both adapters', async () => {
+    await server.forGet('/odd-names').thenReply(200, 'ok')
+
+    const fullUrl = `${server.url}/odd-names?q={{a&b}}&{{k=1}}=v`
+    const variables = { 'a&b': 'x y', 'k=1': 'key' }
+    const cliReq: HttpRequest = { ...parseHttpFile(`GET ${fullUrl}\n`).requests[0], variables }
+    const { baseUrl, params } = splitUrlAndParams(fullUrl)
+    const desktopReq: HttpRequest = { method: 'GET', url: baseUrl, params, headers: {}, variables }
+
+    const expected = `${server.url}/odd-names?q=x%20y&key=v`
+    expect((await execute(cliReq, opts())).request?.url).toBe(expected)
+    expect((await execute(desktopReq, opts())).request?.url).toBe(expected)
+  })
+
   it('CA-01: query-parameter variables resolve on the desktop send path', async () => {
     const endpoint = await server.forGet('/auth').thenReply(200, 'ok')
 
@@ -351,6 +366,33 @@ describe('form body — adapter parity', () => {
     expect(await seen[1].body.getText()).toBe(expected)
     expect(cliRes.request?.body).toBe(expected)
     expect(desktopRes.request?.body).toBe(expected)
+  })
+
+  // ISS-0189: the raw form body (CLI shape) is split before resolution.
+  it('a variable whose name holds `&` or `=` resolves in a form body from both adapters', async () => {
+    const endpoint = await server.forPost('/form-odd-names').thenReply(200, 'ok')
+    const body = 'q={{a&b}}&{{k=1}}=v'
+    const variables = { 'a&b': 'x y', 'k=1': 'key' }
+
+    const cliReq: HttpRequest = {
+      ...parseHttpFile(fileFor('/form-odd-names', body)).requests[0],
+      variables
+    }
+    const desktopReq: HttpRequest = {
+      method: 'POST',
+      url: `${server.url}/form-odd-names`,
+      headers: FORM,
+      body: undefined,
+      bodyType: 'x-www-form-urlencoded',
+      formFields: splitFormBody(body),
+      variables
+    }
+    await execute(cliReq, opts())
+    await execute(desktopReq, opts())
+
+    const seen = await endpoint.getSeenRequests()
+    expect(await seen[0].body.getText()).toBe('q=x%20y&key=v')
+    expect(await seen[1].body.getText()).toBe('q=x%20y&key=v')
   })
 
   it('a secret in a raw form body (CLI shape) is encoded on the wire and legible in the snapshot', async () => {

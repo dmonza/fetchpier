@@ -332,6 +332,9 @@ interface MappedBody {
   multipartParts?: MultipartPart[]
 }
 
+/** A CR or LF: cannot be written inside a one-line `# @multipart-part` attribute. */
+const LINE_BREAK = /[\r\n]/
+
 /** A form value as text: a number or boolean keeps its spelling; missing is empty. */
 function formValue(value: unknown): string {
   if (typeof value === 'string') return value
@@ -417,9 +420,22 @@ function mapBody(
       // the exporter's machine), so it becomes a disabled empty text part named
       // after the field, left in the editor for the user to attach a file.
       // No Content-Type is added: the encoder owns the multipart header.
+      // A part's name and content type are written on one `# @multipart-part`
+      // line, so a CR or LF in either cannot be written: an entry whose key
+      // holds one is skipped, a content type holding one is dropped, each with
+      // a warning (the same rule as the OpenAPI importer's `pushPart`).
       const parts: MultipartTextPart[] = []
-      for (const entry of Array.isArray(body.formdata) ? body.formdata : []) {
+      const entries = Array.isArray(body.formdata) ? body.formdata : []
+      for (const [index, entry] of entries.entries()) {
         if (!entry || typeof entry.key !== 'string') continue
+        if (LINE_BREAK.test(entry.key)) {
+          warnings.push({
+            kind: 'other',
+            message: `Form-data field ${JSON.stringify(entry.key)} (entry ${index + 1}) has a line break in its name; it was not imported`,
+            location
+          })
+          continue
+        }
         const isFile = entry.type === 'file'
         if (isFile) {
           warnings.push({
@@ -428,10 +444,18 @@ function mapBody(
             location
           })
         }
-        const contentType =
+        let contentType =
           typeof entry.contentType === 'string' && entry.contentType !== ''
             ? entry.contentType
             : undefined
+        if (contentType !== undefined && LINE_BREAK.test(contentType)) {
+          warnings.push({
+            kind: 'other',
+            message: `Form-data field ${JSON.stringify(entry.key)} (entry ${index + 1}) has a line break in its content type; the content type was dropped`,
+            location
+          })
+          contentType = undefined
+        }
         parts.push({
           kind: 'text',
           id: `mp-${parts.length}`,
@@ -606,7 +630,9 @@ function collectVariables(vars: PostmanVariable[] | undefined, into: Record<stri
     if (!v || typeof v.key !== 'string' || !v.key.trim()) continue
     // A disabled variable is not active in Postman, so it is not imported.
     if (v.disabled === true) continue
-    // First occurrence wins (collection root comes first when we walk breadth).
+    // First occurrence wins: the collection root's variables are collected first, then each
+    // item's in document order, depth-first (`visitItems` collects an item's variables before
+    // descending into it and before its next sibling).
     if (!(v.key in into)) {
       // Environment values are text; a number or boolean keeps its spelling.
       into[v.key] = typeof v.value === 'string' ? v.value : v.value == null ? '' : String(v.value)

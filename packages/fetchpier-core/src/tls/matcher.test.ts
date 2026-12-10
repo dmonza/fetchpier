@@ -211,11 +211,64 @@ describe('matchClientCertificate', () => {
           onWarning
         )
         expect(onWarning).toHaveBeenCalledOnce()
-        expect(onWarning.mock.calls[0][0]).toContain('several client certificates match')
         expect(spy).not.toHaveBeenCalled()
       } finally {
         spy.mockRestore()
       }
+    })
+
+    // ISS-0152: the notice is a structured advisory that names the presented
+    // entry by its row in the scope's list (disabled rows count), never by host.
+    it('names the presented entry by its position, scope, tie count and file', () => {
+      const url = new URL('https://api.example.com/v1')
+      const onWarning = vi.fn()
+      const off = entry({ id: 'off', host: 'api.example.com', disabled: true })
+      const a = entry({ id: 'a', host: 'api.example.com', certFile: 'a-1f2e.crt' })
+      const b = entry({ id: 'b', host: 'api.example.com', certFile: 'b-9c8d.crt' })
+      const pfx = entry({ id: 'p', host: 'api.example.com', type: 'pfx', pfxFile: 'p.pfx' })
+      const specificElsewhere = entry({ id: 'w', host: '*.example.com' })
+      const result = matchClientCertificate(
+        url,
+        [
+          candidate(off, 'workspace', 0),
+          candidate(a, 'workspace', 1),
+          candidate(b, 'workspace', 2),
+          candidate(specificElsewhere, 'workspace', 3),
+          candidate(pfx, 'workspace', 4)
+        ],
+        onWarning
+      )
+      expect(result?.selected.id).toBe('a')
+      expect(onWarning).toHaveBeenCalledWith({
+        code: 'TLS_CLIENT_CERT_AMBIGUOUS',
+        origin: 'api.example.com:443',
+        scope: 'workspace',
+        position: 2,
+        count: 3,
+        file: 'a-1f2e.crt'
+      })
+    })
+
+    it('gives a PFX winner its PFX file and a run tie the run scope', () => {
+      const url = new URL('https://api.example.com:8443/v1')
+      const onWarning = vi.fn()
+      const p = entry({
+        id: 'p',
+        host: 'api.example.com',
+        port: 8443,
+        type: 'pfx',
+        pfxFile: 'p.pfx'
+      })
+      const q = entry({ id: 'q', host: 'api.example.com', port: 8443 })
+      matchClientCertificate(url, [candidate(p, 'run', 0), candidate(q, 'run', 1)], onWarning)
+      expect(onWarning).toHaveBeenCalledWith(
+        expect.objectContaining({
+          origin: 'api.example.com:8443',
+          scope: 'run',
+          position: 1,
+          file: 'p.pfx'
+        })
+      )
     })
 
     it('does NOT warn for cross-scope ties (workspace silently wins)', () => {

@@ -1,9 +1,13 @@
 import { useState } from 'react'
-import { FileText } from 'lucide-react'
+import { AlertTriangle, FileText } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/utils'
 import { serializeTab } from '../../lib/tab-dirty'
 import { withWorkspace } from '../../stores/workspaceRequired'
+import { useRequestStore } from '../../stores/request'
+import { requestAfterSave } from '../../lib/request-after-save'
+import { basenameOfPath } from '../../lib/path'
+import { hashString } from '@shared/lib/hash'
 import {
   Dialog,
   DialogContent,
@@ -27,6 +31,26 @@ interface UnsavedChangesModalProps {
   onClose: () => void
 }
 
+/**
+ * Record a save made by the prompt on the tab in the store, as the editor's own
+ * save does (ISS-0390): when the action is held back by a conflicted tab, the
+ * written tabs stay open, and a stale baseline would make the watcher's echo of
+ * this write look like an external change (a false conflict). An untitled tab
+ * takes the path it was written to, so its next save does not write a second file.
+ */
+function recordSaved(tab: Tab, filePath: string, content: string): void {
+  const { tabs, updateTab, markClean } = useRequestStore.getState()
+  if (!tabs.some((t) => t.id === tab.id)) return
+  updateTab(tab.id, {
+    request: requestAfterSave(tab.request),
+    normalizedOnLoad: false,
+    loadWarnings: undefined,
+    removedOnDisk: false,
+    ...(tab.filePath ? {} : { filePath, title: basenameOfPath(filePath).replace(/\.http$/, '') })
+  })
+  markClean(tab.id, hashString(content))
+}
+
 export function UnsavedChangesModal({
   tabs,
   workspacePath,
@@ -37,20 +61,44 @@ export function UnsavedChangesModal({
   const [saving, setSaving] = useState(false)
   const proceed = onProceed ?? ((): Promise<void> => window.api.window.closeConfirmed())
 
+  // ISS-0390: the live flag, not only the guard's snapshot — the watcher can flag
+  // a conflict while the prompt is open, and the label must match what Save does.
+  const liveTabs = useRequestStore((s) => s.tabs)
+  const isConflicted = (tab: Tab): boolean =>
+    tab.conflict === true || liveTabs.some((t) => t.id === tab.id && t.conflict === true)
+  const hasConflict = tabs.some(isConflicted)
+
   const writeAllAndProceed = async (): Promise<void> => {
     let untitledCounter = 1
+    const conflicted: Tab[] = []
     for (const tab of tabs) {
       // ISS-0053: the tab's file holds no request the editor could read, so the
       // tab never held its content; writing would replace it. Never save it here.
       if (tab.unreadableOnLoad) continue
+      // ISS-0390: another tool changed the file while the tab held edits. Writing
+      // would overwrite that content without the Reload / Keep choice; leave it.
+      const live = useRequestStore.getState().tabs.find((t) => t.id === tab.id)
+      if (tab.conflict || live?.conflict) {
+        conflicted.push(tab)
+        continue
+      }
       const content = serializeTab(tab)
-      if (tab.filePath) {
-        await window.api.filesystem.writeFile(tab.filePath, content)
+      let filePath = tab.filePath
+      if (filePath) {
+        await window.api.filesystem.writeFile(filePath, content)
       } else {
-        const { filePath } = await window.api.filesystem.findAvailableUntitledPath(untitledCounter)
+        filePath = (await window.api.filesystem.findAvailableUntitledPath(untitledCounter)).filePath
         untitledCounter++
         await window.api.filesystem.writeFile(filePath, content)
       }
+      recordSaved(tab, filePath, content)
+    }
+    if (conflicted.length > 0) {
+      // ISS-0390: the action (close tab / window / workspace) is not run while a
+      // conflicted tab would be dropped; its banner offers Reload / Keep instead.
+      useRequestStore.getState().setActiveTab(conflicted[0].id)
+      onClose()
+      return
     }
     await proceed()
     onClose()
@@ -104,9 +152,21 @@ export function UnsavedChangesModal({
                   {t('closeGuard.unsavedLabel')}
                 </span>
               )}
+              {isConflicted(tab) && (
+                <span className="shrink-0 italic text-warning-text">
+                  {t('closeGuard.conflictLabel')}
+                </span>
+              )}
             </li>
           ))}
         </ul>
+
+        {hasConflict && (
+          <p className="flex items-start gap-2 text-xs text-warning-text">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{t('closeGuard.conflictNotice')}</span>
+          </p>
+        )}
 
         <DialogFooter>
           <button

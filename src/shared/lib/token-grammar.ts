@@ -24,6 +24,66 @@ export function createTokenRegex(): RegExp {
   return /\{\{([^{}]+)\}\}/g
 }
 
+/**
+ * Calls `visit(start, end)` for each literal run `[start, end)` of `input` (the
+ * text between tokens, possibly empty), in order, until `visit` returns `true`.
+ */
+function forEachLiteralRun(input: string, visit: (start: number, end: number) => boolean): void {
+  const regex = createTokenRegex()
+  let start = 0
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(input)) !== null) {
+    if (visit(start, match.index)) return
+    start = match.index + match[0].length
+  }
+  visit(start, input.length)
+}
+
+/** First `char` in `input[from, end)`, or `-1`; never reads past `end`, so a scan stays linear. */
+function indexInRun(input: string, char: string, from: number, end: number): number {
+  for (let i = from; i < end; i++) if (input[i] === char) return i
+  return -1
+}
+
+/**
+ * The index of the first `char` that lies outside every `{{variable}}` token, or
+ * `-1`. A `char` inside a token is part of the token's name, as the grammar
+ * defines it, so a syntax cut (the first `=` of a query or form pair) must not
+ * land there (ISS-0189).
+ */
+export function indexOutsideTokens(input: string, char: string): number {
+  let found = -1
+  forEachLiteralRun(input, (start, end) => {
+    found = indexInRun(input, char, start, end)
+    return found !== -1
+  })
+  return found
+}
+
+/**
+ * Splits `input` on every `char` that lies outside a `{{variable}}` token, like
+ * `String#split(char)` otherwise (empty pieces kept; joining the pieces with
+ * `char` gives `input` back). The `&` cut of a query string or form body
+ * (ISS-0189). One pass over the input.
+ */
+export function splitOutsideTokens(input: string, char: string): string[] {
+  const pieces: string[] = []
+  let pieceStart = 0
+  forEachLiteralRun(input, (start, end) => {
+    for (
+      let i = indexInRun(input, char, start, end);
+      i !== -1;
+      i = indexInRun(input, char, i + 1, end)
+    ) {
+      pieces.push(input.slice(pieceStart, i))
+      pieceStart = i + 1
+    }
+    return false
+  })
+  pieces.push(input.slice(pieceStart))
+  return pieces
+}
+
 /** Outcome of {@link mapTokenLiteralsSafe}. */
 export interface TokenMapResult {
   /** The mapped string. Literal segments whose transform threw are verbatim. */

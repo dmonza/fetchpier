@@ -15,6 +15,22 @@ export interface ResolveTlsConfigInput {
   cwd: string
 }
 
+/** The run material and what the run should be told about the file. */
+export interface ResolvedTlsConfig {
+  material: tls.RunTlsMaterial
+  /**
+   * Non-fatal advisories (ISS-0149), each prefixed with the source and the path:
+   * the file holds neither list, has unknown top-level keys, or carries the
+   * settings-file wrapper. They name keys, never values. The file is still
+   * accepted: the workspace `tls` block is just as lenient, and refusing would
+   * change the file's contract.
+   */
+  advisories: string[]
+}
+
+/** The two lists a TLS block holds; every other top-level key is ignored. */
+const TLS_LISTS = ['clientCertificates', 'caCertificates'] as const
+
 /**
  * Resolve the TLS material given for this run (security finding P1-1): client
  * certificates and CAs that belong to the machine or the pipeline, not to the
@@ -32,7 +48,7 @@ export interface ResolveTlsConfigInput {
  */
 export async function resolveTlsConfig(
   input: ResolveTlsConfigInput
-): Promise<tls.RunTlsMaterial | undefined> {
+): Promise<ResolvedTlsConfig | undefined> {
   const fromEnv = (input.env ?? process.env).FETCHPIER_TLS_CONFIG?.trim()
   const raw = input.flag ?? (fromEnv ? fromEnv : undefined)
   if (raw === undefined) return undefined
@@ -56,7 +72,7 @@ export async function resolveTlsConfig(
   }
   if (!isRecord(parsed)) return fail('expected a JSON object with a TLS block')
 
-  return {
+  const material: tls.RunTlsMaterial = {
     certsDir: dirname(path),
     settings: {
       clientCertificates: listOf(parsed, 'clientCertificates', fail).map((item, i) =>
@@ -67,9 +83,64 @@ export async function resolveTlsConfig(
       )
     } satisfies TlsScopeSettings
   }
+  return {
+    material,
+    advisories: advisoriesFor(parsed).map((reason) => `${source}: ${path}: ${reason}`)
+  }
 }
 
 type Fail = (reason: string) => never
+
+/**
+ * What a file that parses as a block may still have wrong: one advisory per case,
+ * in this order — no list at all, unknown top-level keys, the settings-file
+ * wrapper (`tls`, or `http.tls` for a whole `.fetchpier/settings.json`). The key
+ * that carries the wrapper is named by the wrapper advisory only.
+ */
+function advisoriesFor(block: Record<string, unknown>): string[] {
+  const advisories: string[] = []
+  const keys = Object.keys(block)
+  if (!TLS_LISTS.some((key) => block[key] !== undefined)) {
+    advisories.push(
+      'no TLS material: the file sets neither "clientCertificates" nor "caCertificates"; ' +
+        'the run continues without run certificates.'
+    )
+  }
+  const wrapper = isRecord(block.tls)
+    ? { key: 'tls', path: 'tls' }
+    : isRecord(block.http) && isRecord(block.http.tls)
+      ? { key: 'http', path: 'http.tls' }
+      : null
+  const unknown = keys.filter(
+    (key) => !(TLS_LISTS as readonly string[]).includes(key) && key !== wrapper?.key
+  )
+  if (unknown.length > 0) {
+    advisories.push(
+      `unknown ${unknown.length === 1 ? 'key' : 'keys'} ${unknown.map(quoteKey).join(', ')} ` +
+        'ignored; a TLS block holds only "clientCertificates" and "caCertificates".'
+    )
+  }
+  if (wrapper) {
+    advisories.push(
+      `the TLS block is wrapped in "${wrapper.path}", as in .fetchpier/settings.json, and is ` +
+        'ignored; put its contents ("clientCertificates", "caCertificates") at the top level ' +
+        'of the file.'
+    )
+  }
+  return advisories
+}
+
+/** Longest key name an advisory quotes in full. */
+const MAX_KEY_CHARS = 64
+
+/**
+ * A key as a message shows it: JSON-quoted, so a control character in a file the
+ * run did not write cannot drive the terminal, and cut when very long.
+ */
+function quoteKey(key: string): string {
+  if (key.length <= MAX_KEY_CHARS) return JSON.stringify(key)
+  return `${JSON.stringify(key.slice(0, MAX_KEY_CHARS)).slice(0, -1)}…"`
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

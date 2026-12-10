@@ -326,6 +326,43 @@ describe('splitUrlAndParams — value-less parameters (REQ-0124)', () => {
   })
 })
 
+// ISS-0189: a token's name may hold `&` or `=` (the grammar admits any non-brace
+// run). The split cuts only in literal runs, so such a token stays one token.
+describe('splitUrlAndParams — a token holding `&` or `=` (ISS-0189)', () => {
+  const shape = (url: string) =>
+    splitUrlAndParams(url).params.map((p) => [p.key, p.value, Boolean(p.valueless)])
+
+  it('keeps a token holding `&` whole, in value, key and value-less positions', () => {
+    expect(shape('https://api.test/p?q={{a&b}}&{{c&d}}=v&{{e&f}}')).toEqual([
+      ['q', '{{a&b}}', false],
+      ['{{c&d}}', 'v', false],
+      ['{{e&f}}', '', true]
+    ])
+  })
+
+  it('cuts a pair at the first `=` outside a token', () => {
+    expect(shape('https://api.test/p?{{k=1}}=v&q={{a=b}}&{{x=y}}&w={{m=n}}=z')).toEqual([
+      ['{{k=1}}', 'v', false],
+      ['q', '{{a=b}}', false],
+      ['{{x=y}}', '', true],
+      ['w', '{{m=n}}=z', false]
+    ])
+  })
+
+  it('still decodes the literals around such a token and keeps the fragment out', () => {
+    const { baseUrl, params } = splitUrlAndParams('https://api.test/p?a%20{{k=1}}=%26{{a&b}}#top')
+    expect(baseUrl).toBe('https://api.test/p#top')
+    expect(params.map((p) => [p.key, p.value])).toEqual([['a {{k=1}}', '&{{a&b}}']])
+  })
+
+  it('still cuts inside braces that are not a token', () => {
+    expect(shape('https://api.test/p?q={{a&b}=1')).toEqual([
+      ['q', '{{a', false],
+      ['b}', '1', false]
+    ])
+  })
+})
+
 describe('assembleQuery — value-less parameters (REQ-0124)', () => {
   function flag(key: string, enabled = true): KeyValuePair {
     return { id: `f-${key}`, key, value: '', enabled, valueless: true }
@@ -420,6 +457,15 @@ describe('splitFormBody — form-urlencoded body into fields', () => {
       ['discount', '10%'],
       ['scope', 'read write'],
       ['bad%E0', 'v']
+    ])
+  })
+
+  it('keeps a token holding `&` or `=` whole, in key and value (ISS-0189)', () => {
+    expect(pairs('q={{a&b}}&{{k=1}}=v&{{c&d}}=x+{{e=f}}&{{g&h}}')).toEqual([
+      ['q', '{{a&b}}'],
+      ['{{k=1}}', 'v'],
+      ['{{c&d}}', 'x {{e=f}}'],
+      ['{{g&h}}', '']
     ])
   })
 

@@ -1,4 +1,4 @@
-import type { ClientCertEntry, TlsScope } from '@shared/types'
+import type { ClientCertEntry, TlsClientCertAmbiguousWarning, TlsScope } from '@shared/types'
 
 /**
  * Where a candidate certificate comes from. `run` is material given for one
@@ -107,8 +107,12 @@ function portMatches(entry: ClientCertEntry, requestPort: number): boolean {
 export function matchClientCertificate(
   url: URL,
   candidates: ClientCertCandidate[],
-  /** Receives the same-tier ambiguity notice (the matcher never writes to the console). */
-  onWarning?: (reason: string) => void
+  /**
+   * Receives the same-tier ambiguity advisory (the matcher never writes to the
+   * console). It describes the entry that wins; whether that entry is actually
+   * presented is up to the caller, which reports it only then.
+   */
+  onWarning?: (advisory: TlsClientCertAmbiguousWarning) => void
 ): ClientCertMatch | null {
   const host = url.hostname
   const port = effectivePort(url)
@@ -130,16 +134,22 @@ export function matchClientCertificate(
 
   const winner = matching[0]
   // Surface ambiguity (same tier, same scope) so the user can clean up duplicate metadata.
-  if (matching.length > 1) {
-    const next = matching[1]
-    if (
-      specificityTier(winner.entry) === specificityTier(next.entry) &&
-      winner.scope === next.scope
-    ) {
-      onWarning?.(
-        `several client certificates match ${host}:${port} equally in the ${winner.scope} scope; using "${winner.entry.host}" (first in document order)`
-      )
-    }
+  const winnerTier = specificityTier(winner.entry)
+  const count = matching.filter(
+    (c) => c.scope === winner.scope && specificityTier(c.entry) === winnerTier
+  ).length
+  if (count > 1) {
+    const file = winner.entry.type === 'pfx' ? winner.entry.pfxFile : winner.entry.certFile
+    onWarning?.({
+      code: 'TLS_CLIENT_CERT_AMBIGUOUS',
+      origin: `${host}:${port}`,
+      scope: winner.scope,
+      // The entry's row in its scope's list (disabled rows included), not its host:
+      // every tied entry shares the host.
+      position: winner.index + 1,
+      count,
+      ...(file ? { file } : {})
+    })
   }
 
   return { selected: winner.entry, scope: winner.scope }
