@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { X509Certificate, generateKeyPairSync } from 'node:crypto'
+import { X509Certificate, createPublicKey, generateKeyPairSync } from 'node:crypto'
 import { generateCACertificate } from 'mockttp'
 import { connectionFactsOf, keyInfoOf, observeConnection } from './connection-facts'
 
@@ -28,14 +28,28 @@ function tlsSocket(over: Record<string, unknown> = {}): Record<string, unknown> 
   }
 }
 
+/** Test-only key and certificate material (`test/fixtures/tls/generate.sh`). */
+const fixture = (name: string): string =>
+  readFileSync(
+    fileURLToPath(new URL(`../../../../test/fixtures/tls/${name}`, import.meta.url)),
+    'utf8'
+  )
+
 describe('keyInfoOf', () => {
   it.each([
-    ['rsa', { modulusLength: 1024 }, { keyType: 'rsa', bits: 1024 }],
-    ['rsa', { modulusLength: 2048 }, { keyType: 'rsa', bits: 2048 }],
-    ['dsa', { modulusLength: 2048, divisorLength: 224 }, { keyType: 'dsa', bits: 2048 }]
-  ] as const)('reads %s %o', (type, details, expected) => {
-    const { publicKey } = generateKeyPairSync(type as 'rsa', details as { modulusLength: number })
+    [1024, { keyType: 'rsa', bits: 1024 }],
+    [2048, { keyType: 'rsa', bits: 2048 }]
+  ] as const)('reads an RSA key of %i bits', (modulusLength, expected) => {
+    const { publicKey } = generateKeyPairSync('rsa', { modulusLength })
     expect(keyInfoOf(publicKey)).toEqual(expected)
+  })
+
+  // A fixed key: generating DSA parameters takes a time that grows with machine load
+  // and reached the test timeout under a full run (ISS-0193).
+  it('reads a DSA key (2048-bit p, 224-bit q) as 2048 bits', () => {
+    const publicKey = createPublicKey(fixture('dsa-2048-224-public.pem'))
+    expect(publicKey.asymmetricKeyDetails).toMatchObject({ divisorLength: 224 })
+    expect(keyInfoOf(publicKey)).toEqual({ keyType: 'dsa', bits: 2048 })
   })
 
   it.each([
@@ -181,13 +195,7 @@ describe('observeConnection — what an origin keeps after another connection of
   })
 })
 
-/** Real certificates, expired on purpose (`test/fixtures/tls/generate.sh`). */
-const fixture = (name: string): string =>
-  readFileSync(
-    fileURLToPath(new URL(`../../../../test/fixtures/tls/${name}`, import.meta.url)),
-    'utf8'
-  )
-
+/** The certificates below are real and expired on purpose. */
 describe('maskedErrors — what CERT_HAS_EXPIRED hides (ISS-0067)', () => {
   const caPem = fixture('ca.pem')
   const selfSignedPem = fixture('expired-self-signed.pem')

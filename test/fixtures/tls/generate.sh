@@ -3,6 +3,9 @@
 # Test-only material: the keys protect nothing. The expired certificates are
 # expired on purpose (2020-01-01 to 2021-01-01); the CA stays valid until 2126.
 # The CA key is not kept: regenerating replaces every file.
+# dsa-2048-224-public.pem is a bare DSA public key (2048-bit p, 224-bit q) that
+# keyInfoOf's test reads instead of generating DSA parameters at run time, whose
+# duration grows with machine load; its private key is not kept.
 set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)
@@ -61,3 +64,7 @@ sign "$work/lh.csr" expired-localhost.pem 20200101000000Z 20210101000000Z leaf -
 key expired-other-host.key
 csr expired-other-host.key other.example "$work/oh.csr"
 sign "$work/oh.csr" expired-other-host.pem 20200101000000Z 20210101000000Z leaf -cert ca.pem -keyfile "$work/ca.key"
+
+openssl genpkey -genparam -algorithm DSA -pkeyopt dsa_paramgen_bits:2048 -pkeyopt dsa_paramgen_q_bits:224 -out "$work/dsa.params"
+openssl genpkey -paramfile "$work/dsa.params" -out "$work/dsa.key"
+openssl pkey -in "$work/dsa.key" -pubout -out dsa-2048-224-public.pem
