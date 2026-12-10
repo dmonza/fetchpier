@@ -28,6 +28,41 @@ function clampInterval(raw: number): number {
   return Math.min(MAX_INTERVAL_DAYS, Math.max(MIN_INTERVAL_DAYS, Math.round(raw)))
 }
 
+// ── Unsaved-changes notice ─────────────────────────────────────────────────────
+
+/**
+ * Shown in the tabs whose changes go to the settings file when a change could
+ * not be written: it applies for the session and is kept until a retry (or the
+ * next successful save) writes it.
+ */
+export function SettingsSaveNotice(): React.JSX.Element | null {
+  const { t } = useTranslation()
+  const saveStatus = useAppSettingsStore((s) => s.saveStatus)
+  const retrySave = useAppSettingsStore((s) => s.retrySave)
+  if (!saveStatus.unsaved) return null
+  const message =
+    saveStatus.problem === 'broken'
+      ? t('settings.saveNotice.broken')
+      : saveStatus.problem === 'write-failed'
+        ? t('settings.saveNotice.writeFailed')
+        : t('settings.saveNotice.unreadable')
+  return (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger-text"
+    >
+      <span>{message}</span>
+      <button
+        type="button"
+        onClick={() => void retrySave()}
+        className="shrink-0 rounded border border-border-default bg-background px-2 py-0.5 text-foreground hover:bg-accent"
+      >
+        {t('settings.saveNotice.retry')}
+      </button>
+    </div>
+  )
+}
+
 // ── Tab: General ───────────────────────────────────────────────────────────────
 
 function GeneralTab(): React.JSX.Element {
@@ -36,6 +71,7 @@ function GeneralTab(): React.JSX.Element {
   const zoomIn = useDisplayStore((s) => s.zoomIn)
   const zoomOut = useDisplayStore((s) => s.zoomOut)
   const resetZoom = useDisplayStore((s) => s.resetZoom)
+  const saveSetting = useAppSettingsStore((s) => s.saveSetting)
 
   const [timeoutValue, setTimeoutValue] = useState<number>(30)
   // Safe default while the settings load, and for a file written before the field.
@@ -52,7 +88,7 @@ function GeneralTab(): React.JSX.Element {
 
   function handleHideSecretsChange(next: boolean): void {
     setHideSecrets(next)
-    window.api.appSettings.set({ hideSecretsInResponses: next })
+    void saveSetting({ hideSecretsInResponses: next })
   }
 
   const zoomPercent = Math.round(zoomFactor * 100)
@@ -63,11 +99,12 @@ function GeneralTab(): React.JSX.Element {
     if (!Number.isFinite(parsed) || parsed < 1) return
     const clamped = Math.min(parsed, 3600)
     setTimeoutValue(clamped)
-    window.api.appSettings.set({ requestTimeoutSeconds: clamped })
+    void saveSetting({ requestTimeoutSeconds: clamped })
   }
 
   return (
     <div className="px-4 py-4 space-y-5">
+      <SettingsSaveNotice />
       <div>
         <p className="mb-3 text-xs font-medium text-muted-foreground">{t('settings.zoom.label')}</p>
         <div className="flex items-center gap-1.5">
@@ -151,6 +188,7 @@ function GeneralTab(): React.JSX.Element {
 
 function ProxyTab(): React.JSX.Element {
   const { t } = useTranslation()
+  const saveSetting = useAppSettingsStore((s) => s.saveSetting)
   const [proxy, setProxy] = useState<ProxyConfig>({
     enabled: false,
     url: '',
@@ -169,13 +207,14 @@ function ProxyTab(): React.JSX.Element {
   function update(patch: Partial<ProxyConfig>): void {
     const next = { ...proxy, ...patch }
     setProxy(next)
-    window.api.appSettings.set({ proxy: next })
+    void saveSetting({ proxy: next })
   }
 
   const disabled = !proxy.enabled
 
   return (
     <div className="px-4 py-4 space-y-4">
+      <SettingsSaveNotice />
       <label className="flex items-center gap-2 cursor-pointer">
         <input
           type="checkbox"
@@ -258,6 +297,7 @@ function UpdatesTab(): React.JSX.Element {
 
   return (
     <div className="px-4 py-4 space-y-4">
+      <SettingsSaveNotice />
       <label className="flex items-center gap-2 cursor-pointer">
         <input
           type="checkbox"

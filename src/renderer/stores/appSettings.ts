@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { UpdatesSettings } from '../../shared/types'
+import type { AppSettings, AppSettingsSaveStatus, UpdatesSettings } from '../../shared/types'
 import { DEFAULT_UPDATES_SETTINGS } from '../../shared/types'
 
 interface AppSettingsState {
@@ -9,11 +9,29 @@ interface AppSettingsState {
   loadUpdates: () => Promise<UpdatesSettings>
   setUpdates: (partial: Partial<UpdatesSettings>) => Promise<UpdatesSettings>
   stampLastVersion: (currentVersion: string) => Promise<void>
+
+  /** Whether the user's settings changes are on disk (see `AppSettingsSaveStatus`). */
+  saveStatus: AppSettingsSaveStatus
+  /** Save a change made in Settings, then learn whether it reached the disk. */
+  saveSetting: (partial: Partial<AppSettings>) => Promise<void>
+  /** Try again to write the changes the main process keeps in memory. */
+  retrySave: () => Promise<void>
+}
+
+const SAVED: AppSettingsSaveStatus = { unsaved: false, problem: null }
+
+async function readSaveStatus(): Promise<AppSettingsSaveStatus> {
+  try {
+    return await window.api.appSettings.getSaveStatus()
+  } catch {
+    return SAVED
+  }
 }
 
 export const useAppSettingsStore = create<AppSettingsState>()((set) => ({
   updates: { ...DEFAULT_UPDATES_SETTINGS },
   isLoaded: false,
+  saveStatus: SAVED,
 
   loadUpdates: async () => {
     const next = await window.api.appSettings.getUpdates()
@@ -23,8 +41,25 @@ export const useAppSettingsStore = create<AppSettingsState>()((set) => ({
 
   setUpdates: async (partial) => {
     const next = await window.api.appSettings.setUpdates(partial)
-    set({ updates: next, isLoaded: true })
+    set({ updates: next, isLoaded: true, saveStatus: await readSaveStatus() })
     return next
+  },
+
+  saveSetting: async (partial) => {
+    try {
+      await window.api.appSettings.set(partial)
+    } catch (err) {
+      console.error('[appSettings] Failed to save a setting:', err)
+    }
+    set({ saveStatus: await readSaveStatus() })
+  },
+
+  retrySave: async () => {
+    try {
+      set({ saveStatus: await window.api.appSettings.retrySave() })
+    } catch {
+      set({ saveStatus: await readSaveStatus() })
+    }
   },
 
   /**

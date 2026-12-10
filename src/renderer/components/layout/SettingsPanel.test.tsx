@@ -99,3 +99,32 @@ describe('Settings → hide secrets in responses', () => {
     expect((await openSettings()).checked).toBe(false)
   })
 })
+
+// ISS-0206: a change the settings file could not take is reported in Settings,
+// with a retry.
+describe('Settings → a change that could not be saved', () => {
+  it('shows the notice after a refused change, and a retry that saves clears it', async () => {
+    stubApi({ hideSecretsInResponses: true })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const api = (window as any).api.appSettings
+    api.getSaveStatus = vi.fn(async () => ({ unsaved: true, problem: 'unreadable' }))
+    api.retrySave = vi.fn(async () => ({ unsaved: false, problem: null }))
+    const input = await openSettings()
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+
+    await act(async () => {
+      input.click()
+    })
+    const alert = container.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('settings.saveNotice.unreadable')
+
+    const retry = Array.from(alert!.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('settings.saveNotice.retry')
+    )
+    await act(async () => {
+      retry!.click()
+    })
+    expect(api.retrySave).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+})

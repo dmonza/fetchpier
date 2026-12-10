@@ -27,6 +27,7 @@ import type {
   RestoreResult,
   WorkspaceHttpSettings,
   AppSettings,
+  AppSettingsSaveStatus,
   ExecutedRequestResult,
   ScriptExecutionResult,
   WindowPlatform,
@@ -154,7 +155,9 @@ const api = {
       invoke('appSettings:set', partial),
     getUpdates: (): Promise<UpdatesSettings> => invoke('appSettings:getUpdates'),
     setUpdates: (partial: Partial<UpdatesSettings>): Promise<UpdatesSettings> =>
-      invoke('appSettings:setUpdates', partial)
+      invoke('appSettings:setUpdates', partial),
+    getSaveStatus: (): Promise<AppSettingsSaveStatus> => invoke('appSettings:getSaveStatus'),
+    retrySave: (): Promise<AppSettingsSaveStatus> => invoke('appSettings:retrySave')
   },
 
   // ── Updates ──────────────────────────────────────────────────────────────

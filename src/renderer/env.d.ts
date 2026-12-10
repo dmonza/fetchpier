@@ -21,6 +21,7 @@ import type {
   OpenPathResult,
   RestoreResult,
   AppSettings,
+  AppSettingsSaveStatus,
   ExecutedRequestResult,
   ScriptExecutionResult,
   WindowPlatform,
@@ -70,6 +71,8 @@ declare global {
         set: (partial: Partial<AppSettings>) => Promise<AppSettings>
         getUpdates: () => Promise<UpdatesSettings>
         setUpdates: (partial: Partial<UpdatesSettings>) => Promise<UpdatesSettings>
+        getSaveStatus: () => Promise<AppSettingsSaveStatus>
+        retrySave: () => Promise<AppSettingsSaveStatus>
       }
       updates: {
         check: () => Promise<UpdateCheckResponse>

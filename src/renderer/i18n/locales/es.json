@@ -811,6 +811,12 @@
       "autoCheck": "Consultar automáticamente al iniciar",
       "intervalDays": "Intervalo",
       "daysUnit": "días"
+    },
+    "saveNotice": {
+      "unreadable": "No se pudo guardar este cambio: el archivo de configuración no se puede leer ahora. Se aplica hasta que salgas.",
+      "broken": "No se pudo guardar este cambio: el archivo de configuración está dañado. Se aplica hasta que salgas.",
+      "writeFailed": "No se pudo guardar este cambio en el archivo de configuración. Se aplica hasta que salgas.",
+      "retry": "Reintentar"
     }
   },
   "certificates": {

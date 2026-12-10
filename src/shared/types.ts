@@ -1905,6 +1905,18 @@ export interface WindowState {
   isMaximized: boolean
 }
 
+/**
+ * Whether every app-settings change is on disk. `unsaved` changes are held in
+ * memory by the main process (they apply for the session) because the settings
+ * file could not be read (`unreadable`), does not parse (`broken`), or the
+ * write itself failed (`write-failed`); they are written with the next
+ * successful read or write, or a retry.
+ */
+export interface AppSettingsSaveStatus {
+  unsaved: boolean
+  problem: 'unreadable' | 'broken' | 'write-failed' | null
+}
+
 export interface AppSettings {
   zoomFactor: number
   language: string

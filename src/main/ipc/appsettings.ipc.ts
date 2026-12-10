@@ -11,13 +11,20 @@ import type {
   ActivityPanelSettings,
   AppearancePalettes,
   AppSettings,
+  AppSettingsSaveStatus,
   Theme,
   TlsScopeSettings,
   UpdatesSettings
 } from '../../shared/types'
 import { DEFAULT_UPDATES_SETTINGS, THEMES } from '../../shared/types'
 
-const SETTINGS_FILE = join(app.getPath('userData'), 'appsettings.json')
+export const SETTINGS_FILE = join(app.getPath('userData'), 'appsettings.json')
+/**
+ * The one copy of the previous valid configuration. Every successful write
+ * first copies the settings file, exactly as it was just read and parsed, here;
+ * a file that did not parse is never copied (ISS-0206 owner decision).
+ */
+export const BACKUP_FILE = join(app.getPath('userData'), 'appsettings.previous.json')
 
 const INTERVAL_DAYS_MIN = 1
 const INTERVAL_DAYS_MAX = 365
@@ -38,6 +45,10 @@ const DEFAULTS: AppSettings = {
   hideSecretsInResponses: true
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** Anything that isn't a version string reads as "never shown" (see AppSettings). */
 function sanitizeLastVersion(value: unknown): string | null {
   return typeof value === 'string' ? value : null
@@ -52,8 +63,25 @@ function sanitizeTheme(value: unknown): Theme {
   return THEMES.includes(value as Theme) ? (value as Theme) : 'system'
 }
 
-function mergeDefaults(parsed: Partial<AppSettings>): AppSettings {
-  const updates = { ...DEFAULTS.updates, ...(parsed.updates ?? {}) }
+/**
+ * Field by field: a value of the wrong type falls back to its default and the
+ * rest of the section survives. Never throws, whatever JSON object it is given.
+ */
+function sanitizeStoredUpdates(value: unknown): UpdatesSettings {
+  const raw = isPlainObject(value) ? value : {}
+  const intervalDays =
+    typeof raw.intervalDays === 'number'
+      ? clampIntervalDays(raw.intervalDays)
+      : DEFAULTS.updates.intervalDays
+  const updates: UpdatesSettings = {
+    ...raw,
+    autoCheckEnabled:
+      typeof raw.autoCheckEnabled === 'boolean'
+        ? raw.autoCheckEnabled
+        : DEFAULTS.updates.autoCheckEnabled,
+    intervalDays,
+    lastCheckAt: typeof raw.lastCheckAt === 'string' ? raw.lastCheckAt : null
+  }
   // If `lastCheckAt` ends up null (default constant, manually edited file,
   // partial migration from an older version), stamp it now so the runtime
   // never sees null. `shouldAutoOpenUpdates` treats null as "never prompted →
@@ -61,17 +89,44 @@ function mergeDefaults(parsed: Partial<AppSettings>): AppSettings {
   if (updates.lastCheckAt === null) {
     updates.lastCheckAt = initialLastCheckAt(updates.intervalDays)
   }
+  return updates
+}
+
+function sanitizeStoredProxy(value: unknown): AppSettings['proxy'] {
+  const raw = isPlainObject(value) ? value : {}
+  const str = (v: unknown, d: string): string => (typeof v === 'string' ? v : d)
+  return {
+    ...raw,
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULTS.proxy.enabled,
+    url: str(raw.url, DEFAULTS.proxy.url),
+    username: str(raw.username, DEFAULTS.proxy.username),
+    password: str(raw.password, DEFAULTS.proxy.password)
+  }
+}
+
+function mergeDefaults(parsed: Record<string, unknown>): AppSettings {
+  const rest = { ...parsed }
+  delete rest.tls
+  delete rest.activityPanel
   return {
     ...DEFAULTS,
-    ...parsed,
+    ...(rest as Partial<AppSettings>),
+    language: typeof parsed.language === 'string' ? parsed.language : DEFAULTS.language,
+    requestTimeoutSeconds:
+      typeof parsed.requestTimeoutSeconds === 'number' &&
+      Number.isFinite(parsed.requestTimeoutSeconds)
+        ? parsed.requestTimeoutSeconds
+        : DEFAULTS.requestTimeoutSeconds,
     lastVersion: sanitizeLastVersion(parsed.lastVersion),
     theme: sanitizeTheme(parsed.theme),
     // Safe default: only an explicit `false` shows secrets in the response viewer.
     hideSecretsInResponses: parsed.hideSecretsInResponses !== false,
-    proxy: { ...DEFAULTS.proxy, ...(parsed.proxy ?? {}) },
-    updates,
-    ...(parsed.tls ? { tls: parsed.tls } : {}),
-    ...(parsed.activityPanel ? { activityPanel: parsed.activityPanel } : {})
+    proxy: sanitizeStoredProxy(parsed.proxy),
+    updates: sanitizeStoredUpdates(parsed.updates),
+    ...(isPlainObject(parsed.tls) ? { tls: parsed.tls as unknown as TlsScopeSettings } : {}),
+    ...(isPlainObject(parsed.activityPanel)
+      ? { activityPanel: parsed.activityPanel as unknown as ActivityPanelSettings }
+      : {})
   }
 }
 
@@ -87,23 +142,141 @@ function initialLastCheckAt(intervalDays: number): string {
   return new Date(Date.now() - offsetDays * dayMs).toISOString()
 }
 
-export function readAppSettings(): AppSettings {
+// ── The settings file as found on disk ───────────────────────────────────────
+
+/**
+ * What one read of a settings file found. Only `missing` may be initialized;
+ * `unreadable` (locked, no permission, I/O error) and `broken` (does not parse,
+ * or its root is not an object) are never written over by a settings change.
+ */
+export type SettingsFileState =
+  | { kind: 'ok'; parsed: Record<string, unknown>; text: string }
+  | { kind: 'missing' }
+  | { kind: 'unreadable'; code: string }
+  | { kind: 'broken' }
+
+export type SettingsProblem = 'unreadable' | 'broken'
+
+function errorCode(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'UNKNOWN'
+}
+
+/** Read and sort one settings file. Never throws, never logs file content. */
+export function loadSettingsFile(path: string = SETTINGS_FILE): SettingsFileState {
+  let text: string
   try {
-    const raw = readFileSync(SETTINGS_FILE, 'utf-8')
-    const parsed = JSON.parse(raw) as Partial<AppSettings>
-    return mergeDefaults(parsed)
+    text = readFileSync(path, 'utf-8')
   } catch (err) {
-    // First-run / unreadable: mergeDefaults() already stamps `lastCheckAt`
-    // when it's missing or null, so we just persist what it returned.
-    const initial = mergeDefaults({})
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      try {
-        atomicWriteFileSync(SETTINGS_FILE, JSON.stringify(initial, null, 2))
-      } catch (writeErr) {
-        console.error('[appsettings] Failed to initialize:', writeErr)
-      }
-    }
-    return initial
+    const code = errorCode(err)
+    return code === 'ENOENT' ? { kind: 'missing' } : { kind: 'unreadable', code }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    // The parse error's message quotes the file around the fault, which may be
+    // a credential: it is dropped, never logged nor rethrown.
+    return { kind: 'broken' }
+  }
+  return isPlainObject(parsed) ? { kind: 'ok', parsed, text } : { kind: 'broken' }
+}
+
+// ── Session state ────────────────────────────────────────────────────────────
+
+/** The last configuration read successfully; what the app works from while the file is unusable. */
+let lastGood: AppSettings | null = null
+/** Changes the lenient writer could not persist, written with the next successful write. */
+let pending: AppSettingsPatch | null = null
+/** Why the last attempt to persist failed, or null when everything is on disk. */
+let saveProblem: AppSettingsSaveStatus['problem'] = null
+let warnedUnavailable = false
+let problemListener: ((problem: SettingsProblem) => void) | null = null
+
+/**
+ * Called (synchronously, at most once per episode) when a read or write finds
+ * the settings file unusable while the app is running. The episode ends when
+ * the file reads again. Registered by the main process after startup.
+ */
+export function setAppSettingsProblemListener(
+  listener: ((problem: SettingsProblem) => void) | null
+): void {
+  problemListener = listener
+}
+
+let reportedProblem: SettingsProblem | null = null
+
+function noteProblem(state: { kind: SettingsProblem; code?: string }): void {
+  if (!warnedUnavailable) {
+    warnedUnavailable = true
+    console.warn(
+      state.kind === 'broken'
+        ? '[appsettings] The settings file does not parse; it is left untouched.'
+        : `[appsettings] The settings file cannot be read (${state.code}); it is left untouched.`
+    )
+  }
+  if (reportedProblem !== state.kind) {
+    reportedProblem = state.kind
+    problemListener?.(state.kind)
+  }
+}
+
+function noteFileUsable(): void {
+  warnedUnavailable = false
+  reportedProblem = null
+}
+
+function inMemory(): AppSettings {
+  const base = lastGood ?? mergeDefaults({})
+  return pending ? applyPatch(base, pending) : base
+}
+
+/**
+ * Persist `next`. When the file was read and parsed (`ok`), its exact text is
+ * copied to the backup first; both writes are atomic. Throws on failure, in
+ * which case the settings file is unchanged.
+ */
+function commit(state: SettingsFileState, next: AppSettings): void {
+  if (state.kind === 'ok') atomicWriteFileSync(BACKUP_FILE, state.text)
+  atomicWriteFileSync(SETTINGS_FILE, JSON.stringify(next, null, 2))
+}
+
+function settled(next: AppSettings): AppSettings {
+  lastGood = next
+  pending = null
+  saveProblem = null
+  return next
+}
+
+/**
+ * The settings to use now. A usable file is read (and a change kept in memory
+ * is written to it); a missing file is created; a file that cannot be read or
+ * does not parse leaves the app on the last configuration read successfully,
+ * never on the defaults while one exists, and is never written.
+ */
+export function readAppSettings(): AppSettings {
+  const state = loadSettingsFile()
+  if (state.kind === 'unreadable' || state.kind === 'broken') {
+    noteProblem(state)
+    if (pending) saveProblem = state.kind
+    return inMemory()
+  }
+  noteFileUsable()
+  // A missing file (first run, or deleted on purpose) is initialized with the defaults.
+  const base = mergeDefaults(state.kind === 'ok' ? state.parsed : {})
+  if (state.kind === 'ok' && !pending) {
+    lastGood = base
+    return base
+  }
+  const next = pending ? applyPatch(base, pending) : base
+  try {
+    commit(state, next)
+    return settled(next)
+  } catch (err) {
+    console.error('[appsettings] Failed to write the settings file:', errorCode(err))
+    if (pending) saveProblem = 'write-failed'
+    if (state.kind === 'ok') lastGood = base
+    return next
   }
 }
 
@@ -133,29 +306,75 @@ export interface AppSettingsPatch {
   appearancePalettes?: AppearancePalettes | unknown
 }
 
+/** A strict write found the settings file unusable and wrote nothing. Carries no file content. */
+export class AppSettingsUnavailableError extends Error {
+  constructor(readonly problem: SettingsProblem) {
+    super(
+      problem === 'broken'
+        ? 'The settings file does not parse; nothing was saved.'
+        : 'The settings file cannot be read; nothing was saved.'
+    )
+    this.name = 'AppSettingsUnavailableError'
+  }
+}
+
+function prepareWrite(
+  partial: AppSettingsPatch
+):
+  | { state: SettingsFileState; next: AppSettings }
+  | { state: { kind: SettingsProblem; code?: string } } {
+  const state = loadSettingsFile()
+  if (state.kind === 'unreadable' || state.kind === 'broken') return { state }
+  noteFileUsable()
+  // A missing file (first run, or deleted on purpose) is initialized with the defaults.
+  const base = mergeDefaults(state.kind === 'ok' ? state.parsed : {})
+  const withPending = pending ? applyPatch(base, pending) : base
+  return { state, next: applyPatch(withPending, partial) }
+}
+
 /**
- * Like `writeAppSettings`, but a failed write throws instead of being logged.
- * For changes whose failure the user must see (appearance changes surface it
- * inline with a retry) rather than silently lose.
+ * Like `writeAppSettings`, but a failed write throws instead of being logged,
+ * and a file that cannot be read or does not parse is refused with
+ * `AppSettingsUnavailableError`: nothing is written and nothing is kept. For
+ * changes whose failure the user must see (appearance and certificate changes
+ * surface it inline) rather than silently lose.
  */
 export function writeAppSettingsStrict(partial: AppSettingsPatch): AppSettings {
-  const updated = mergePatch(partial)
-  atomicWriteFileSync(SETTINGS_FILE, JSON.stringify(updated, null, 2))
-  return updated
-}
-
-export function writeAppSettings(partial: AppSettingsPatch): AppSettings {
-  const updated = mergePatch(partial)
-  try {
-    atomicWriteFileSync(SETTINGS_FILE, JSON.stringify(updated, null, 2))
-  } catch (err) {
-    console.error('[appsettings] Failed to write:', err)
+  const prepared = prepareWrite(partial)
+  if (!('next' in prepared)) {
+    noteProblem(prepared.state)
+    throw new AppSettingsUnavailableError(prepared.state.kind)
   }
-  return updated
+  commit(prepared.state, prepared.next)
+  return settled(prepared.next)
 }
 
-function mergePatch(partial: AppSettingsPatch): AppSettings {
-  const current = readAppSettings()
+/**
+ * Never throws. When the file cannot be read, does not parse, or the write
+ * fails, the change is kept in memory for the session (and applies at once),
+ * logged once with a fixed text, and written with the next successful write or
+ * read. `getAppSettingsSaveStatus` tells the renderer.
+ */
+export function writeAppSettings(partial: AppSettingsPatch): AppSettings {
+  const prepared = prepareWrite(partial)
+  if (!('next' in prepared)) {
+    noteProblem(prepared.state)
+    pending = mergePatches(pending, partial)
+    saveProblem = prepared.state.kind
+    return inMemory()
+  }
+  try {
+    commit(prepared.state, prepared.next)
+    return settled(prepared.next)
+  } catch (err) {
+    console.error('[appsettings] Failed to write the settings file:', errorCode(err))
+    pending = mergePatches(pending, partial)
+    saveProblem = 'write-failed'
+    return inMemory()
+  }
+}
+
+function applyPatch(current: AppSettings, partial: AppSettingsPatch): AppSettings {
   const nextActivityPanel: ActivityPanelSettings | undefined =
     partial.activityPanel !== undefined ? partial.activityPanel : current.activityPanel
   const updated: AppSettings = {
@@ -167,6 +386,66 @@ function mergePatch(partial: AppSettingsPatch): AppSettings {
     ...(nextActivityPanel !== undefined ? { activityPanel: nextActivityPanel } : {})
   }
   return updated
+}
+
+/** Accumulate refused patches: later wins, nested sections merge like `applyPatch`. */
+function mergePatches(a: AppSettingsPatch | null, b: AppSettingsPatch): AppSettingsPatch {
+  if (!a) return { ...b }
+  return {
+    ...a,
+    ...b,
+    ...(a.proxy || b.proxy ? { proxy: { ...(a.proxy ?? {}), ...(b.proxy ?? {}) } } : {}),
+    ...(a.updates || b.updates ? { updates: { ...(a.updates ?? {}), ...(b.updates ?? {}) } } : {})
+  }
+}
+
+/** Whether every change is on disk, and if not, why. */
+export function getAppSettingsSaveStatus(): AppSettingsSaveStatus {
+  return { unsaved: pending !== null, problem: pending !== null ? saveProblem : null }
+}
+
+/** Try again to write the changes kept in memory (a read writes them when it can). */
+export function retryAppSettingsSave(): AppSettingsSaveStatus {
+  readAppSettings()
+  return getAppSettingsSaveStatus()
+}
+
+// ── Recovery (startup and runtime prompts) ───────────────────────────────────
+
+/** Whether the backup exists and parses to an object. */
+export function hasValidBackup(): boolean {
+  return loadSettingsFile(BACKUP_FILE).kind === 'ok'
+}
+
+/**
+ * Replace a broken settings file with the backup, byte for byte. The broken
+ * file is not copied anywhere. Throws when the backup is not valid or the
+ * write fails.
+ */
+export function restoreAppSettingsFromBackup(): void {
+  const backup = loadSettingsFile(BACKUP_FILE)
+  if (backup.kind !== 'ok') throw new Error('No valid backup of the settings file.')
+  atomicWriteFileSync(SETTINGS_FILE, backup.text)
+  noteFileUsable()
+}
+
+/** Replace a broken settings file with the defaults (after the user confirmed). */
+export function resetAppSettingsToDefaults(): void {
+  atomicWriteFileSync(SETTINGS_FILE, JSON.stringify(mergeDefaults({}), null, 2))
+  noteFileUsable()
+}
+
+/**
+ * Replace a settings file found broken while the app runs with the
+ * configuration held in memory (newer than the backup). Throws on failure, or
+ * when nothing was ever read in this session.
+ */
+export function restoreAppSettingsFromMemory(): void {
+  if (!lastGood) throw new Error('No configuration was read in this session.')
+  const next = inMemory()
+  atomicWriteFileSync(SETTINGS_FILE, JSON.stringify(next, null, 2))
+  noteFileUsable()
+  settled(next)
 }
 
 function clampIntervalDays(value: number): number {
@@ -205,4 +484,8 @@ export function registerAppSettingsHandlers(): void {
       return updated.updates
     }
   )
+  ipcMain.handle('appSettings:getSaveStatus', (): AppSettingsSaveStatus =>
+    getAppSettingsSaveStatus()
+  )
+  ipcMain.handle('appSettings:retrySave', (): AppSettingsSaveStatus => retryAppSettingsSave())
 }

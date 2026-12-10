@@ -84,3 +84,28 @@ describe('shouldAutoOpenUpdates', () => {
     expect(shouldAutoOpenUpdates({ ...base, lastCheckAt: 'not-a-date' }, now)).toBe(true)
   })
 })
+
+describe('save status (ISS-0206)', () => {
+  it('saveSetting writes the change and records whether it reached the disk', async () => {
+    const getSaveStatus = vi.fn().mockResolvedValue({ unsaved: true, problem: 'broken' })
+    vi.stubGlobal('window', { ...window, api: { appSettings: { get, set, getSaveStatus } } })
+    await useAppSettingsStore.getState().saveSetting({ requestTimeoutSeconds: 5 })
+    expect(set).toHaveBeenCalledWith({ requestTimeoutSeconds: 5 })
+    expect(useAppSettingsStore.getState().saveStatus).toEqual({ unsaved: true, problem: 'broken' })
+  })
+
+  it('retrySave takes the status the retry returns', async () => {
+    const retrySave = vi.fn().mockResolvedValue({ unsaved: false, problem: null })
+    vi.stubGlobal('window', { ...window, api: { appSettings: { get, set, retrySave } } })
+    useAppSettingsStore.setState({ saveStatus: { unsaved: true, problem: 'unreadable' } })
+    await useAppSettingsStore.getState().retrySave()
+    expect(useAppSettingsStore.getState().saveStatus.unsaved).toBe(false)
+  })
+
+  it('a failing status query reads as saved rather than breaking Settings', async () => {
+    const getSaveStatus = vi.fn().mockRejectedValue(new Error('no handler'))
+    vi.stubGlobal('window', { ...window, api: { appSettings: { get, set, getSaveStatus } } })
+    await useAppSettingsStore.getState().saveSetting({ language: 'es' })
+    expect(useAppSettingsStore.getState().saveStatus).toEqual({ unsaved: false, problem: null })
+  })
+})

@@ -74,7 +74,11 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerWindowHandlers } from './ipc/window.ipc'
 import { registerWindowControlsHandlers } from './ipc/window-controls.ipc'
 import { registerDisplayHandlers, getSavedZoomFactor, applyZoom } from './ipc/display.ipc'
-import { registerAppSettingsHandlers } from './ipc/appsettings.ipc'
+import {
+  loadSettingsFile,
+  registerAppSettingsHandlers,
+  setAppSettingsProblemListener
+} from './ipc/appsettings.ipc'
 import { createMainWindow } from './window/create-main-window'
 import {
   rebuildMenu,
@@ -410,19 +414,52 @@ app.whenReady().then(() => {
     void import('./watcher').then((m) => m.handleSystemResume())
   })
 
-  createWindow()
+  // The settings file is read before the first window. When it exists but
+  // cannot be used, the user is told before any window opens and the app does
+  // not start on the defaults by itself (ISS-0206): retry, restore, reset or quit.
+  const settingsState = loadSettingsFile().kind
+  const settingsReady: Promise<'ok' | 'quit'> =
+    settingsState === 'ok' || settingsState === 'missing'
+      ? Promise.resolve('ok')
+      : import('./settings-recovery/electron').then((m) => m.runStartupSettingsGate())
 
-  // Now that a window exists and the placeholder is on screen, fill in the rest.
-  // This runs concurrently with the renderer parsing its own bundle, so the two
-  // finish at about the same time; nothing waits on it except the bridge's gate.
-  handlersReady = loadDeferredHandlers().catch((err) => {
-    console.error('[startup] Deferred handler registration failed:', err)
-    throw err
+  // From here on a settings file found broken while the app runs gets the
+  // recovery prompt; it is never written over in the meantime.
+  setAppSettingsProblemListener((problem) => {
+    if (problem !== 'broken') return
+    void import('./settings-recovery/electron').then((m) => m.promptRuntimeBrokenSettings())
   })
 
+  void settingsReady
+    .then((outcome) => {
+      if (outcome === 'quit') {
+        app.quit()
+        return
+      }
+      createWindow()
+
+      // Now that a window exists and the placeholder is on screen, fill in the rest.
+      // This runs concurrently with the renderer parsing its own bundle, so the two
+      // finish at about the same time; nothing waits on it except the bridge's gate.
+      handlersReady = loadDeferredHandlers().catch((err) => {
+        console.error('[startup] Deferred handler registration failed:', err)
+        throw err
+      })
+    })
+    .catch((err: unknown) => {
+      // The recovery prompt (or the first window) failed: there is no safe way to
+      // start, so the app quits instead of opening on the defaults. Only the
+      // error's name is logged; the prompt's errors may concern the settings file.
+      console.error('[startup] Startup failed before the main window opened:', (err as Error)?.name)
+      app.quit()
+    })
+
   app.on('activate', function () {
-    // On macOS re-create a window when dock icon is clicked and no other windows are open
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    // On macOS re-create a window when dock icon is clicked and no other windows
+    // are open — not while the settings recovery prompt still holds startup.
+    void settingsReady.then((outcome) => {
+      if (outcome === 'ok' && BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
   })
 })
 

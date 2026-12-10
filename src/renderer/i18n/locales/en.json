@@ -811,6 +811,12 @@
       "autoCheck": "Check automatically on startup",
       "intervalDays": "Interval",
       "daysUnit": "days"
+    },
+    "saveNotice": {
+      "unreadable": "Couldn't save this change: the settings file can't be read right now. It applies until you quit.",
+      "broken": "Couldn't save this change: the settings file is damaged. It applies until you quit.",
+      "writeFailed": "Couldn't save this change to the settings file. It applies until you quit.",
+      "retry": "Retry"
     }
   },
   "certificates": {
