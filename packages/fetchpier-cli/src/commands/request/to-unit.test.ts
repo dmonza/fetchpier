@@ -92,3 +92,51 @@ describe('toRequestUnit — binary hint (HIS-14)', () => {
     expect(unitWith(false).response).not.toHaveProperty('binaryHint')
   })
 })
+
+// ISS-0034 — the unit carries the request as the wire sent it, repeated headers
+// in order, redacted entry by entry like the record.
+describe('toRequestUnit — repeated request headers', () => {
+  const result = {
+    request: {
+      method: 'GET',
+      url: 'https://api.example.com/',
+      headers: { Accept: 'text/html', Cookie: 'b=2', 'X-Api-Key': 'k-2' },
+      headerList: [
+        { name: 'Accept', value: 'application/json' },
+        { name: 'Cookie', value: 'a=1' },
+        { name: 'Accept', value: 'text/html' },
+        { name: 'X-Api-Key', value: 'k-1' },
+        { name: 'Cookie', value: 'b=2' },
+        { name: 'X-Api-Key', value: 'k-2' }
+      ]
+    }
+  } as ExecutedRequestResult
+  const unit = (showSecrets: boolean) =>
+    toRequestUnit({
+      path: 'requests/a.http',
+      resolved: { method: 'GET', url: 'https://api.example.com/', headers: {} },
+      result,
+      durationMs: 1,
+      showSecrets,
+      apiKey: { location: 'header', name: 'x-api-key' }
+    })
+
+  it('keeps every entry in order and redacts each secret one', () => {
+    expect(unit(false).request.headerList).toEqual([
+      { name: 'Accept', value: 'application/json' },
+      { name: 'Cookie', value: 'a=[REDACTED]' },
+      { name: 'Accept', value: 'text/html' },
+      { name: 'X-Api-Key', value: '[REDACTED]' },
+      { name: 'Cookie', value: 'b=[REDACTED]' },
+      { name: 'X-Api-Key', value: '[REDACTED]' }
+    ])
+  })
+
+  it('shows them as sent with --show-secrets', () => {
+    expect(unit(true).request.headerList).toEqual(result.request!.headerList)
+  })
+
+  it('has no list when the snapshot has none', () => {
+    expect(unitFor({ success: true, logs: [], testResults: [] }).request.headerList).toBeUndefined()
+  })
+})

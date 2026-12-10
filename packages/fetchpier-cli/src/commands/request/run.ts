@@ -13,6 +13,7 @@ import type {
   CookieRejectionReason,
   ExecutedRequestResult,
   ExecutionWarning,
+  HeaderNotSentReason,
   HistoryEntry,
   HttpRequest
 } from '@shared/types'
@@ -120,6 +121,14 @@ async function loadWorkspaceKey(
  * travels alongside it (the JSON report carries `code`), so this wording is free
  * to change. Payloads name variables, cookies and hosts — never values.
  */
+/** ISS-0023 — how each reason a hand-written header was left off the wire reads. */
+const HEADER_NOT_SENT_REASON: Record<HeaderNotSentReason, string> = {
+  EXPECT_UNSUPPORTED: 'was not sent; the 100-continue handshake is not supported.',
+  LENGTH_MISMATCH:
+    'did not match the body and was not sent; the length was computed from the body.',
+  TRANSPORT_MANAGED: 'was not sent; the transport manages it.'
+}
+
 function describeWarning(relPath: string, w: ExecutionWarning): string {
   switch (w.code) {
     case 'MALFORMED_QUERY_ENCODING':
@@ -161,6 +170,8 @@ function describeWarning(relPath: string, w: ExecutionWarning): string {
       return `${relPath}: HTTP/2 was requested over plain HTTP; HTTP/1.1 was used.`
     case 'CONTENT_TYPE_REPLACED':
       return `${relPath}: the Content-Type header was replaced by the multipart encoder's own (it owns the boundary).`
+    case 'HEADER_NOT_SENT':
+      return `${relPath}: the ${w.name} header ${HEADER_NOT_SENT_REASON[w.reason]}`
     case 'UNDEFINED_ENV_REFERENCE':
       return (
         `${relPath}: variable "${w.name}" comes from {{$env.${w.envName}}}, which is not ` +

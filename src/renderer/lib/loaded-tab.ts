@@ -7,6 +7,7 @@ export type LoadedTabFields = Pick<
   | 'requestId'
   | 'requestIdSource'
   | 'tail'
+  | 'multiRequest'
   | 'normalizedOnLoad'
   | 'loadWarnings'
   | 'unreadableOnLoad'
@@ -32,6 +33,8 @@ export function loadedTabFields(
     requestId: parsed.requestId ?? currentRequestId,
     requestIdSource: parsed.requestId ? 'file' : 'generated',
     tail: parsed.tail,
+    // A tail alone is not a second request: a bare `###` may close the file.
+    multiRequest: parsed.requests.length > 1,
     normalizedOnLoad: first.normalizedOnLoad,
     loadWarnings: first.loadWarnings,
     unreadableOnLoad: false,

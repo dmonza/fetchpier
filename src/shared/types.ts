@@ -406,6 +406,26 @@ export interface ContentTypeReplacedWarning {
 }
 
 /**
+ * Why the transport left a hand-written header off the wire:
+ * `TRANSPORT_MANAGED` — `Transfer-Encoding`, `Keep-Alive` or `Upgrade`, which the
+ * transport sets itself; `EXPECT_UNSUPPORTED` — `Expect`, whose `100-continue`
+ * handshake the transport does not perform; `LENGTH_MISMATCH` — a
+ * `Content-Length` that did not match the body (or was repeated), replaced by
+ * the length the transport computes.
+ */
+export type HeaderNotSentReason = 'TRANSPORT_MANAGED' | 'EXPECT_UNSUPPORTED' | 'LENGTH_MISMATCH'
+
+/**
+ * A hand-written header was not sent (see {@link HeaderNotSentReason}). One per
+ * distinct header name; `name` is the header as first written. Never a value.
+ */
+export interface HeaderNotSentWarning {
+  code: 'HEADER_NOT_SENT'
+  name: string
+  reason: HeaderNotSentReason
+}
+
+/**
  * A script environment write that could not be persisted to the local value
  * layer. The value is still used for the rest of the run / session.
  * - `KEY_MISSING`: a secret-named write needs the workspace key and none is available.
@@ -486,6 +506,7 @@ export type ExecutionWarning =
   | UnsupportedContentEncodingWarning
   | Http2DowngradedWarning
   | ContentTypeReplacedWarning
+  | HeaderNotSentWarning
   | EnvWriteNotPersistedWarning
   | FindingsRuleUnknownWarning
   | FindingsSettingInvalidWarning
@@ -856,13 +877,20 @@ export interface Tab {
   /** Fase activa del editor de scripts (pre/post). UI state, persistido en `requests/.state/ui-state.json`. */
   activeScriptPhase?: ScriptPhase
   /**
-   * `.http` round-trip fidelity: verbatim remainder of a multi-request file from
-   * the first `###` separator onward. The editor edits only the first request;
-   * this tail is re-emitted byte-for-byte on save so the additional requests are
-   * never lost. Absent for single-request files. Transient — not persisted to
-   * the session map (re-derived from disk on load).
+   * `.http` round-trip fidelity: verbatim remainder of the file from the first
+   * confirmed `###` separator onward (`ParsedHttpFile.tail`). The editor edits
+   * only the first request; this tail is re-emitted byte-for-byte on save so the
+   * additional requests are never lost. A single-request file has one only when
+   * a bare `###` closes it. Transient — not persisted to the session map
+   * (re-derived from disk on load).
    */
   tail?: string
+  /**
+   * The loaded file holds more than one request: drives the informational
+   * "more than one request" notice. A tail alone does not imply it (a closing
+   * `###`). Transient — not persisted.
+   */
+  multiRequest?: boolean
   /**
    * The parsed file held content a save would normalize away (a stray line, or a
    * comment relocated out of the metadata region). Marks the tab
@@ -1136,7 +1164,16 @@ export interface ScriptResultsBundle {
 export interface ResolvedRequestSnapshot {
   method: string
   url: string
+  /** Lossy last-wins view of the sent headers; `headerList` is authoritative when present. */
   headers: Record<string, string>
+  /**
+   * The headers as they went on the wire, in order, repeated names included
+   * (masked like `headers`). Present when the request carried an ordered
+   * `headerList`; absent for a request built from the record alone, where
+   * `headers` is all there is. Read by the activity log writer and the CLI
+   * text/HTML reporters; never part of the CLI JSON report (ISS-0034).
+   */
+  headerList?: HeaderEntry[]
   /** The wire body for string bodies. Undefined for binary / multipart. */
   body?: string
   /**
@@ -1240,11 +1277,12 @@ export interface ParsedHttpFile {
   /** UUID extracted from the `# @id <uuid>` metadata comment, if present */
   requestId?: string
   /**
-   * `.http` round-trip fidelity: when the file holds more than one request, the
-   * verbatim (LF-normalized) remainder from the first confirmed `###` separator
-   * to end-of-file. The editing surface edits the first request and re-emits
-   * this tail byte-for-byte on save; both surfaces execute only the first
-   * request. Absent for single-request files.
+   * `.http` round-trip fidelity: the verbatim (LF-normalized) remainder from the
+   * first confirmed `###` separator to end-of-file. The editing surface edits the
+   * first request and re-emits this tail byte-for-byte on save; both surfaces
+   * execute only the first request. Present when the file holds more than one
+   * request, or when a bare `###` followed only by blank / comment lines closes
+   * it (then the tail is that `###` and those lines). Absent otherwise.
    */
   tail?: string
   /**

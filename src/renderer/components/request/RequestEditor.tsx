@@ -823,8 +823,8 @@ function RequestEditorInner(): React.JSX.Element {
 
       {/* Informational: the file holds more than one request; only the first is
           shown and executed, the rest are preserved (CA-09). Does not mark the
-          tab modified. */}
-      {activeTab?.tail && (
+          tab modified. A tail with no other request (a closing `###`) is not. */}
+      {activeTab?.multiRequest && (
         <div className="flex items-start gap-2 border-b border-border bg-surface-2 px-3 py-2 text-xs text-muted-foreground shrink-0">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
           <div className="space-y-0.5">

@@ -26,6 +26,7 @@ export function applyReloadFromDisk(tabId: string, parsed: ParsedHttpFile): void
       updateTab(tabId, {
         request: { ...DEFAULT_REQUEST_STATE },
         tail: undefined,
+        multiRequest: undefined,
         normalizedOnLoad: undefined,
         loadWarnings: undefined,
         cleanHash: undefined,

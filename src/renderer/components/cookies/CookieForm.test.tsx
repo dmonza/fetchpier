@@ -144,7 +144,7 @@ describe('CookieForm — the expiry is shown in local time and stored in UTC', (
 
 // ENG-37: the jar refuses to write over a file it cannot read; the form says so
 // in the user's language instead of the raw transport message.
-describe('CookieForm — an unreadable jar', () => {
+describe('CookieForm — a save the jar refuses', () => {
   const unreadable = new Error(
     "Error invoking remote method 'cookies:update': Error: COOKIE_JAR_UNREADABLE: cannot read the cookie jar /ws/cookies.json: Unexpected token"
   )
@@ -161,6 +161,52 @@ describe('CookieForm — an unreadable jar', () => {
     await save()
     expect(document.body.textContent).toContain('cookies.errors.jarUnreadable')
     expect(document.body.textContent).not.toContain('Unexpected token')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  // ISS-0041: the jar refuses an edit that would give the cookie another stored
+  // cookie's (domain, path, name); the form explains it and keeps the edit open.
+  it('shows the translated identity conflict and stays open', async () => {
+    h.update.mockRejectedValueOnce(
+      new Error(
+        'Error invoking remote method \'cookies:update\': Error: COOKIE_IDENTITY_CONFLICT: another cookie named "sid" already exists for domain "example.com" and path "/"'
+      )
+    )
+    const onClose = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(<CookieForm cookie={makeCookie()} environmentId="env1" onClose={onClose} />)
+    })
+    await save()
+    expect(document.body.textContent).toContain('cookies.errors.identityConflict')
+    expect(document.body.textContent).not.toContain('COOKIE_IDENTITY_CONFLICT')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  // ISS-0044: the jar refuses a domain no request host could equal (a port, a
+  // scheme, a path); the new-cookie form explains it and stays open.
+  it('shows the translated invalid-domain message on create and stays open', async () => {
+    h.create.mockRejectedValueOnce(
+      new Error(
+        'Error invoking remote method \'cookies:create\': Error: COOKIE_DOMAIN_INVALID: "localhost:3000" is not a cookie domain: use a host name or IP address, with no scheme, port or path'
+      )
+    )
+    const onClose = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(<CookieForm cookie={null} environmentId="env1" onClose={onClose} />)
+    })
+    const [nameInput, , domainInput] = [...document.body.querySelectorAll('input')]
+    await typeInto(nameInput, 'sid')
+    await typeInto(domainInput, 'localhost:3000')
+    await save()
+    expect(h.create).toHaveBeenCalledWith(expect.objectContaining({ domain: 'localhost:3000' }))
+    expect(document.body.textContent).toContain('cookies.errors.domainInvalid')
+    expect(document.body.textContent).not.toContain('COOKIE_DOMAIN_INVALID')
     expect(onClose).not.toHaveBeenCalled()
   })
 

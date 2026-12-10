@@ -3,6 +3,7 @@ import { promises as fs } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { writeSchemaToDisk, type WriteResult } from './writer'
+import { parseHttpFile } from '../requests/parser'
 import type { IntermediateSchema } from '@shared/types'
 import { DEFAULT_REQUEST_STATE } from '@shared/types'
 
@@ -582,5 +583,121 @@ describe('writeSchemaToDisk — the variables warning reports what was written (
   it('a schema without variables reports neither', async () => {
     expect(kinds(await write({ environmentStrategy: 'new', environmentName: 'X' }, {}))).toEqual([])
     expect(kinds(await write(undefined, {}))).toEqual([])
+  })
+})
+
+describe('writeSchemaToDisk — an imported description stays a plain comment (ISS-0108)', () => {
+  const OP_ID = '3f2b8c1e-4d5a-4b6c-8e7f-0a1b2c3d4e5f'
+  let workspace: string
+  let run = 0
+  beforeEach(async () => {
+    workspace = await fs.mkdtemp(join(tmpdir(), 'orc-schema-writer-comment-'))
+  })
+  afterEach(async () => {
+    await fs.rm(workspace, { recursive: true, force: true })
+  })
+
+  /** Writes one GET operation with this description and returns the file text. */
+  async function writeWith(comment: string | undefined): Promise<string> {
+    run += 1
+    const schema: IntermediateSchema = {
+      title: 'Pets',
+      format: 'openapi',
+      baseUrl: 'https://petstore.example.com',
+      operations: [
+        {
+          id: OP_ID,
+          name: 'listPets',
+          displayName: 'List Pets',
+          folderPath: ['pets'],
+          ...(comment === undefined ? {} : { comment }),
+          request: { method: 'GET', url: 'https://petstore.example.com/pets', headers: {} },
+          editorState: {
+            ...DEFAULT_REQUEST_STATE,
+            method: 'GET',
+            url: 'https://petstore.example.com/pets'
+          }
+        }
+      ]
+    }
+    const result = await writeSchemaToDisk(schema, {
+      targetFolder: workspace,
+      collectionName: `Pets${run}`,
+      conflictStrategy: 'abort',
+      workspacePath: workspace
+    })
+    expect(result.operationsCreated).toBe(1)
+    return fs.readFile(join(result.collectionPath, 'pets', 'listPets.http'), 'utf8')
+  }
+
+  /** The parsed file, minus the comment lines (and the raw text holding them): what the
+   *  description must not change. */
+  function withoutComments(text: string): unknown {
+    const parsed = parseHttpFile(text)
+    return {
+      ...parsed,
+      requests: parsed.requests.map((r) => {
+        const { comments: _comments, rawText: _rawText, ...rest } = r
+        return rest
+      })
+    }
+  }
+
+  async function expectSameRequestAsWithoutDescription(text: string): Promise<void> {
+    const baseline = await writeWith(undefined)
+    const parsed = parseHttpFile(text)
+    expect(parsed.warnings).toBeUndefined()
+    expect(parsed.requestId).toBe(OP_ID)
+    expect(parsed.requests).toHaveLength(1)
+    expect(parsed.requests[0].loadWarnings ?? []).toEqual([])
+    expect(withoutComments(text)).toEqual(withoutComments(baseline))
+  }
+
+  it('splits on a bare CR, CRLF and LF alike, so no line of the description becomes the request line', async () => {
+    const text = await writeWith('First line\rsecond line\r\nthird line\nfourth line')
+    expect(text).not.toContain('\r')
+    expect(text.split('\n').slice(0, 4)).toEqual([
+      '# First line',
+      '# second line',
+      '# third line',
+      '# fourth line'
+    ])
+    await expectSameRequestAsWithoutDescription(text)
+    expect(parseHttpFile(text).requests[0].comments).toEqual(
+      expect.arrayContaining(['# First line', '# second line', '# third line', '# fourth line'])
+    )
+  })
+
+  it.each([
+    '@auth',
+    '@end-auth',
+    '@pre-request-script',
+    '@post-response-script',
+    '@end-script',
+    '@settings',
+    '@end-settings',
+    '@disable-cookie-jar',
+    '@rawSubtype: xml',
+    '@binary-file: x',
+    '@disabled header 0 X-Trace: 1',
+    '   @pre-request-script',
+    '@anything-else'
+  ])('writes the description line %j as "# > …" and loads it as a comment', async (line) => {
+    const text = await writeWith(`Some text\n${line}\nmore`)
+    expect(text.split('\n').slice(0, 3)).toEqual(['# Some text', `# > ${line}`, '# more'])
+    await expectSameRequestAsWithoutDescription(text)
+    expect(parseHttpFile(text).requests[0].comments).toContain(`# > ${line}`)
+  })
+
+  it('a description line "@id <uuid>" does not take over the file id', async () => {
+    const text = await writeWith('@id 00000000-0000-4000-8000-000000000000')
+    expect(text.split('\n')[0]).toBe('# > @id 00000000-0000-4000-8000-000000000000')
+    await expectSameRequestAsWithoutDescription(text)
+  })
+
+  it('leaves a line with "@" past its start, and a line already starting with ">", as written', async () => {
+    const text = await writeWith('write to ops@example.com\n> quoted @auth')
+    expect(text.split('\n').slice(0, 2)).toEqual(['# write to ops@example.com', '# > quoted @auth'])
+    await expectSameRequestAsWithoutDescription(text)
   })
 })

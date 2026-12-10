@@ -495,3 +495,28 @@ describe('COOKIE-012 — cookie snapshots never carry a secret from the wire URL
     expect(JSON.stringify(res.cookies)).not.toContain(KEY)
   })
 })
+
+describe('PIPE-015 (ISS-0034) — the snapshot list carries the jar Cookie it reports', () => {
+  it('appends the attached Cookie once to the ordered list, repeats kept', async () => {
+    await server.forGet('/seed').thenReply(200, 'ok', { 'set-cookie': 'sid=abc' })
+    await execute(get(`${hostA}/seed`), opts())
+    const endpoint = await server.forGet('/dup').thenReply(200, 'ok')
+
+    const headerList = [
+      { name: 'Accept', value: 'application/json' },
+      { name: 'Accept', value: 'text/html' }
+    ]
+    const result = await execute(
+      get(`${hostA}/dup`, { headers: { Accept: 'text/html' }, headerList }),
+      opts()
+    )
+
+    expect((await endpoint.getSeenRequests())[0].headers.cookie).toBe('sid=abc')
+    const list = result.request?.headerList ?? []
+    expect(list.slice(0, 2)).toEqual(headerList)
+    expect(list.filter((h) => h.name.toLowerCase() === 'cookie')).toEqual([
+      { name: 'Cookie', value: 'sid=abc' }
+    ])
+    expect(result.request?.headers['Cookie']).toBe('sid=abc')
+  })
+})

@@ -99,10 +99,18 @@ const liveCookies = (c: Context): Array<{ hop: HopCookies; cookie: SetCookieAttr
 const VERSION_HEADERS = ['Server', 'X-Powered-By'] as const
 const ALWAYS_VERSION_HEADERS = ['X-AspNet-Version', 'X-AspNetMvc-Version'] as const
 
+/**
+ * A supersession holds only while the superseding rule is enabled: disabling a
+ * rule silences that rule, never the one it would have replaced.
+ */
+const enabled = (c: Context, id: string): boolean => !c.settings.disabledRules.has(id)
+
 const RULES: Readonly<Record<string, Rule>> = {
   'transport.plaintext': {
     applies: (c) => !c.loopback,
-    fire: (c) => once(!c.https && c.carrier === undefined)
+    // Superseded by `transport.plaintext-credentials` when credentials went out.
+    fire: (c) =>
+      once(!c.https && (c.carrier === undefined || !enabled(c, 'transport.plaintext-credentials')))
   },
   'transport.plaintext-credentials': {
     applies: (c) => !c.loopback,
@@ -135,9 +143,13 @@ const RULES: Readonly<Record<string, Rule>> = {
       // Superseded by `tls.certificate-expired` when the expiry is the only error.
       // The runtime reports CERT_HAS_EXPIRED for every expired leaf, so "only"
       // needs proof: the masked-error checks ran and found nothing. The finding
-      // then names the first hidden error, not the superseded one.
+      // then names the first hidden error, not the superseded one. With
+      // `tls.certificate-expired` disabled the expiry is not superseded: it is
+      // reported here, under its own code.
       if (isExpired(c) && tls.authorizationError === 'CERT_HAS_EXPIRED') {
-        if (tls.maskedErrors?.length === 0) return []
+        if (tls.maskedErrors?.length === 0) {
+          return enabled(c, 'tls.certificate-expired') ? [] : [{ error: tls.authorizationError }]
+        }
         return [{ error: tls.maskedErrors?.[0] ?? tls.authorizationError }]
       }
       return [{ error: tls.authorizationError ?? 'UNKNOWN' }]

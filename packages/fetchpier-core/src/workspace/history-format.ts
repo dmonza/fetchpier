@@ -190,7 +190,13 @@ function buildRequestRaw(req: HttpRequest, wire?: ResolvedRequestSnapshot): stri
   const method = wire?.method ?? req.method
   const url = wire?.url ?? req.url
   const headers = redactSensitiveHeaders(wire?.headers ?? req.headers ?? {})
-  const lines: string[] = [`${method.toUpperCase()} ${url} HTTP/1.1`, ...buildHeaders(headers)]
+  // ISS-0034: the snapshot's ordered list, when present, is what the wire sent —
+  // one line per entry, repeated names in their order. The record (a lossy
+  // last-wins view) still serves the Content-Type lookups below.
+  const headerLines = wire?.headerList
+    ? wire.headerList.map((h) => `${h.name}: ${redactSensitiveValue(h.name, h.value)}`)
+    : buildHeaders(headers)
+  const lines: string[] = [`${method.toUpperCase()} ${url} HTTP/1.1`, ...headerLines]
   let bodyText: string
   if (req.bodyType === 'multipart-form') {
     const ct = lookupHeader(headers, 'content-type')
@@ -231,14 +237,13 @@ function buildRequestRaw(req: HttpRequest, wire?: ResolvedRequestSnapshot): stri
  */
 function redactSensitiveHeaders(headers: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === 'authorization') {
-      out[k] = redactAuthorizationValue(v)
-    } else {
-      out[k] = v
-    }
-  }
+  for (const [k, v] of Object.entries(headers)) out[k] = redactSensitiveValue(k, v)
   return out
+}
+
+/** One header's value as the history writes it (see `redactSensitiveHeaders`). */
+function redactSensitiveValue(name: string, value: string): string {
+  return name.toLowerCase() === 'authorization' ? redactAuthorizationValue(value) : value
 }
 
 function redactAuthorizationValue(value: string): string {

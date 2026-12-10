@@ -4,6 +4,8 @@
 // does not reuse them. If the desktop ever wants to render runs in this shape,
 // promote them to `@fetchpier/core` in a dedicated change.
 
+import type { HeaderEntry } from '@shared/types'
+
 /** Verbosity: 0 = warn+ (default), 1 = info (-v), 2 = debug (-vv), 3 = trace (-vvv). */
 export type Verbosity = 0 | 1 | 2 | 3
 
@@ -105,6 +107,12 @@ export interface RequestUnit {
     method: string
     url: string
     headers: Record<string, string>
+    /**
+     * The request headers as the wire sent them, in order, repeated names kept
+     * (redacted like `headers`). Read by the text and HTML reporters; never
+     * written to the JSON report, whose shape stays `headers` alone (ISS-0034).
+     */
+    headerList?: HeaderEntry[]
     body?: string
   }
   response?: {

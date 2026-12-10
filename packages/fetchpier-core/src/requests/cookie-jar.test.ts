@@ -16,6 +16,8 @@ import {
   saveJar as _saveJar,
   update as _update,
   upsert as _upsert,
+  CookieDomainInvalidError,
+  CookieIdentityConflictError,
   CookieJarReadError,
   type CookieCaptureResult,
   type CookieSession
@@ -547,6 +549,91 @@ describe('upsert, update, remove', () => {
     await expect(update('dev', 'no-such-id', { value: 'x' })).rejects.toThrow(/Cookie not found/)
   })
 
+  // ISS-0041: an edit may not give a cookie the (domain, path, name) another stored
+  // cookie holds. Two records with one identity cannot both live in the store a send
+  // seeds, so the next send would attach one and could drop the other from the file.
+  describe('an edit into another cookie’s identity is refused (ISS-0041)', () => {
+    const filePath = (): string =>
+      join(workspaceDir, 'environments', 'dev', '.state', 'cookies.json')
+
+    async function expectRefusedUnchanged(
+      cookieId: string,
+      changes: Partial<Cookie>,
+      conflictingId: string
+    ): Promise<void> {
+      const before = await fs.readFile(filePath(), 'utf-8')
+      const err = await update('dev', cookieId, changes).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(CookieIdentityConflictError)
+      expect((err as CookieIdentityConflictError).code).toBe('COOKIE_IDENTITY_CONFLICT')
+      expect((err as Error).message.startsWith('COOKIE_IDENTITY_CONFLICT')).toBe(true)
+      expect((err as CookieIdentityConflictError).conflictingId).toBe(conflictingId)
+      expect(await fs.readFile(filePath(), 'utf-8')).toBe(before)
+    }
+
+    it('renaming into a name another cookie holds on the same domain and path', async () => {
+      const token = await upsert('dev', base({ name: 'token', value: 'A' }))
+      const token2 = await upsert('dev', base({ name: 'token2', value: 'B' }))
+      await expectRefusedUnchanged(token2.id, { name: 'token' }, token.id)
+      const left = await list('dev')
+      expect(left.map((c) => [c.name, c.value])).toEqual([
+        ['token', 'A'],
+        ['token2', 'B']
+      ])
+      // The send still carries both, as before the refused edit.
+      expect(await getCookieHeaderFor('dev', 'http://example.com/')).toBe('token=A; token2=B')
+    })
+
+    it('a domain change that normalizes into the other identity (case, leading dot)', async () => {
+      const other = await upsert('dev', base({ name: 'sid', domain: 'api.example.com' }))
+      const edited = await upsert('dev', base({ name: 'sid', domain: 'web.example.com' }))
+      await expectRefusedUnchanged(edited.id, { domain: 'API.Example.com' }, other.id)
+      await expectRefusedUnchanged(edited.id, { domain: '.api.example.com' }, other.id)
+    })
+
+    it('a path change into the other identity, an empty path counting as "/"', async () => {
+      const root = await upsert('dev', base({ name: 'sid', path: '/' }))
+      const nested = await upsert('dev', base({ name: 'sid', path: '/api' }))
+      await expectRefusedUnchanged(nested.id, { path: '' }, root.id)
+    })
+
+    it('the host-only flag is not part of the identity', async () => {
+      const hostOnly = await upsert('dev', base({ name: 'sid', hostOnly: true }))
+      const other = await upsert('dev', base({ name: 'other', hostOnly: false }))
+      await expectRefusedUnchanged(other.id, { name: 'sid' }, hostOnly.id)
+    })
+
+    it('an edit that keeps its own identity is not a conflict', async () => {
+      await upsert('dev', base({ name: 'other' }))
+      const c = await upsert('dev', base({ name: 'sid' }))
+      const updated = await update('dev', c.id, {
+        name: 'sid',
+        domain: 'EXAMPLE.com',
+        value: 'v2'
+      })
+      expect(updated).toMatchObject({ id: c.id, name: 'sid', domain: 'example.com', value: 'v2' })
+    })
+
+    it('moving to an identity no other cookie holds succeeds', async () => {
+      await upsert('dev', base({ name: 'sid', path: '/' }))
+      const c = await upsert('dev', base({ name: 'other' }))
+      // Same name on another path, and same name and path on another domain.
+      await expect(update('dev', c.id, { name: 'sid', path: '/api' })).resolves.toMatchObject({
+        name: 'sid',
+        path: '/api'
+      })
+      await expect(
+        update('dev', c.id, { path: '/', domain: 'other.example.com' })
+      ).resolves.toMatchObject({ name: 'sid', path: '/', domain: 'other.example.com' })
+      expect((await list('dev')).length).toBe(2)
+    })
+
+    it('names are case-sensitive: "SID" next to "sid" is not a conflict', async () => {
+      await upsert('dev', base({ name: 'sid' }))
+      const c = await upsert('dev', base({ name: 'other' }))
+      await expect(update('dev', c.id, { name: 'SID' })).resolves.toMatchObject({ name: 'SID' })
+    })
+  })
+
   it('remove deletes a specific cookie by id', async () => {
     const c1 = await upsert('dev', base({ name: 'a' }))
     await upsert('dev', base({ name: 'b' }))
@@ -1003,6 +1090,141 @@ describe('REQ-0115 — hand-authored cookies', () => {
     // Before REQ-0115 the dot was stored verbatim and matched nothing at all.
     expect(await getCookieHeaderFor('dev', 'https://sub.example.test/')).toBe('wide=b')
     expect(await getCookieHeaderFor('dev', 'https://example.test/')).toBe('wide=b')
+  })
+})
+
+// ISS-0044: a hand-authored domain is stored in the form the send path looks it up
+// by (punycode, no port), or refused. Before, an IDN, a `host:port` or a URL was
+// stored as typed, shown in the panel, and never sent.
+describe('ISS-0044 — a hand-authored domain is canonical or refused', () => {
+  const authored = (over: Partial<Cookie>): Omit<Cookie, 'id' | 'createdAt' | 'updatedAt'> => {
+    const {
+      id: _id,
+      createdAt: _c,
+      updatedAt: _u,
+      ...rest
+    } = baseCookie({ source: 'manual', ...over })
+    return rest
+  }
+  const filePath = (): string => join(workspaceDir, 'environments', 'dev', '.state', 'cookies.json')
+
+  /** The header the real send path (the library store a session seeds) attaches. */
+  async function sentTo(url: string): Promise<string | null> {
+    const session = await openCookieSession('dev')
+    return session.headerFor(url)
+  }
+
+  async function expectInvalid(run: Promise<unknown>, domain: string): Promise<void> {
+    const err = await run.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CookieDomainInvalidError)
+    expect((err as CookieDomainInvalidError).code).toBe('COOKIE_DOMAIN_INVALID')
+    expect((err as Error).message.startsWith('COOKIE_DOMAIN_INVALID')).toBe(true)
+    expect((err as Error).message).toContain(JSON.stringify(domain))
+  }
+
+  it('stores an IDN as punycode, and the send path attaches it', async () => {
+    const created = await upsert(
+      'dev',
+      authored({ name: 'k', value: 'v', domain: 'münchen.example' })
+    )
+    expect(created.domain).toBe('xn--mnchen-3ya.example')
+    expect(await sentTo('https://münchen.example/')).toBe('k=v')
+    expect(await sentTo('https://xn--mnchen-3ya.example/')).toBe('k=v')
+  })
+
+  it('canonicalizes an IDN with case and a leading dot into a domain cookie', async () => {
+    const created = await upsert(
+      'dev',
+      authored({ name: 'k', value: 'v', domain: '.MÜNCHEN.example' })
+    )
+    expect(created).toMatchObject({ domain: 'xn--mnchen-3ya.example', hostOnly: false })
+    expect(await sentTo('https://api.münchen.example/')).toBe('k=v')
+  })
+
+  it('the Unicode and punycode spellings are one identity', async () => {
+    const first = await upsert(
+      'dev',
+      authored({ name: 'k', value: '1', domain: 'münchen.example' })
+    )
+    const second = await upsert(
+      'dev',
+      authored({ name: 'k', value: '2', domain: 'xn--mnchen-3ya.example' })
+    )
+    expect(second.id).toBe(first.id)
+    expect((await list('dev')).length).toBe(1)
+  })
+
+  it.each([
+    ['a port', 'localhost:3000'],
+    ['a port on a name', 'api.example.com:8443'],
+    ['a scheme', 'https://api.example.com'],
+    ['a scheme with no slashes', 'http:api.example.com'],
+    ['a path', 'api.example.com/v1'],
+    ['a trailing slash', 'api.example.com/'],
+    ['a query', 'api.example.com?x=1'],
+    ['a fragment', 'api.example.com#top'],
+    ['user info', 'user@api.example.com'],
+    ['inner whitespace', 'api example.com'],
+    ['a backslash', 'api.example.com\\v1'],
+    ['a bracketed IPv6 literal with a port', '[::1]:3000'],
+    ['a bracketed name', '[api.example.com]'],
+    // Review pass 1: inputs the library's canonicalizer throws on, not returns ''.
+    ['an IPv6 literal with a zone id', 'fe80::1%eth0'],
+    ['a full-width colon port', 'localhost：3000'],
+    ['a percent sign in an IDN', 'münchen%.example'],
+    ['nothing but a dot', '.'],
+    ['nothing at all', '   ']
+  ])('refuses a domain with %s, writing nothing', async (_label, domain) => {
+    await upsert('dev', authored({ name: 'keep', domain: 'example.com' }))
+    const before = await fs.readFile(filePath(), 'utf-8')
+    await expectInvalid(upsert('dev', authored({ name: 'k', domain })), domain.trim().toLowerCase())
+    expect(await fs.readFile(filePath(), 'utf-8')).toBe(before)
+  })
+
+  it.each([
+    ['localhost', 'localhost', 'http://localhost:3000/'],
+    ['an IPv4 address', '127.0.0.1', 'http://127.0.0.1:8080/'],
+    ['an IPv6 literal', '::1', 'http://[::1]:3000/'],
+    ['a bracketed IPv6 literal', '[::1]', 'http://[::1]/'],
+    ['a full IPv6 literal', '2001:DB8::1', 'http://[2001:db8::1]/']
+  ])('accepts %s and the send path attaches it', async (_label, domain, url) => {
+    const created = await upsert('dev', authored({ name: 'k', value: 'v', domain }))
+    expect(created.domain).not.toMatch(/[[\]]/)
+    expect(await sentTo(url)).toBe('k=v')
+  })
+
+  it('an edit into an invalid domain is refused and the record kept', async () => {
+    const c = await upsert('dev', authored({ name: 'k', domain: 'localhost' }))
+    const before = await fs.readFile(filePath(), 'utf-8')
+    await expectInvalid(update('dev', c.id, { domain: 'localhost:3000' }), 'localhost:3000')
+    expect(await fs.readFile(filePath(), 'utf-8')).toBe(before)
+  })
+
+  it('an edit into an IDN stores its punycode form', async () => {
+    const c = await upsert('dev', authored({ name: 'k', value: 'v', domain: 'example.com' }))
+    const updated = await update('dev', c.id, { domain: 'münchen.example' })
+    expect(updated.domain).toBe('xn--mnchen-3ya.example')
+    expect(await sentTo('https://münchen.example/')).toBe('k=v')
+  })
+
+  // Owner condition: a record stored before this fix with a domain that can never
+  // match asks to be corrected on its next edit, whatever that edit changes.
+  it('a stored record with an invalid domain must be corrected on its next edit', async () => {
+    const legacy = baseCookie({ id: 'old', name: 'k', value: 'v', domain: 'localhost:3000' })
+    await fs.mkdir(join(workspaceDir, 'environments', 'dev', '.state'), { recursive: true })
+    await fs.writeFile(filePath(), JSON.stringify({ environmentId: 'dev', cookies: [legacy] }))
+    await expectInvalid(update('dev', 'old', { value: 'v2' }), 'localhost:3000')
+    const fixed = await update('dev', 'old', { value: 'v2', domain: 'localhost' })
+    expect(fixed).toMatchObject({ id: 'old', domain: 'localhost', value: 'v2' })
+    expect(await sentTo('http://localhost:3000/')).toBe('k=v2')
+  })
+
+  it('a stored record with a Unicode domain is read as punycode and sent', async () => {
+    const legacy = baseCookie({ name: 'k', value: 'v', domain: 'münchen.example' })
+    await fs.mkdir(join(workspaceDir, 'environments', 'dev', '.state'), { recursive: true })
+    await fs.writeFile(filePath(), JSON.stringify({ environmentId: 'dev', cookies: [legacy] }))
+    expect((await list('dev'))[0].domain).toBe('xn--mnchen-3ya.example')
+    expect(await sentTo('https://münchen.example/')).toBe('k=v')
   })
 })
 

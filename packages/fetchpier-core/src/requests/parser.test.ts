@@ -893,3 +893,58 @@ describe('parseHttpFile — per-request load warnings', () => {
     expect(parseHttpFile(content).warnings).toEqual([expect.stringMatching(/invalid file ref/)])
   })
 })
+
+// ISS-0061: a body with no non-blank character is no body — the desktop would
+// otherwise open it as raw JSON (adding a Content-Type) and the CLI would send it.
+describe('parseHttpFile — a body made only of blank lines (ISS-0061)', () => {
+  it.each([
+    ['three blank lines at EOF', 'GET https://api.example.com/users\n\n\n\n'],
+    ['four blank lines at EOF', 'GET https://api.example.com/users\n\n\n\n\n'],
+    [
+      'two blank lines (the boundary that already had none)',
+      'GET https://api.example.com/users\n\n\n'
+    ],
+    ['CRLF line endings', 'GET https://api.example.com/users\r\n\r\n\r\n\r\n'],
+    ['lines of spaces and tabs', 'GET https://api.example.com/users\n\n  \n\t\n \t \n'],
+    ['after a header', 'POST https://api.example.com/users\nX-Trace: 1\n\n\n\n\n'],
+    [
+      'with a # @rawSubtype directive',
+      '# @rawSubtype: json\nPOST https://api.example.com/users\n\n\n\n'
+    ],
+    [
+      'after the legacy in-body # @rawSubtype line',
+      'POST https://api.example.com/users\n\n# @rawSubtype: xml\n\n\n\n'
+    ]
+  ])('has no body: %s', (_label, content) => {
+    const r = req(parseHttpFile(content))
+    expect(r.body).toBeUndefined()
+    expect(r.loadWarnings).toBeUndefined()
+    expect(r.normalizedOnLoad).toBeUndefined()
+  })
+
+  it('has no body before a ### separator, and the next request is intact', () => {
+    const content = 'GET https://a/1\n\n\n\n### next\nPOST https://a/2\n\n{"x":1}\n'
+    const result = parseHttpFile(content)
+    expect(result.requests).toHaveLength(2)
+    expect(req(result, 0).body).toBeUndefined()
+    expect(req(result, 1).body).toBe('{"x":1}')
+  })
+
+  it('keeps the # @rawSubtype the directive declared', () => {
+    const r = req(parseHttpFile('# @rawSubtype: xml\nPOST https://a/\n\n\n\n'))
+    expect(r.rawSubtype).toBe('xml')
+    expect(r.body).toBeUndefined()
+  })
+
+  it('a # @binary-file request with blank lines after it has no body and no warning', () => {
+    const ref = `${'a'.repeat(64)}__photo.png`
+    const r = req(parseHttpFile(`# @binary-file: ${ref}\nPOST https://a/\n\n\n\n\n`))
+    expect(r.body).toBeUndefined()
+    expect(r.loadWarnings).toBeUndefined()
+  })
+
+  it('a body with one non-blank character keeps every byte, blank lines included', () => {
+    const content = 'POST https://a/\n\n\n\nx\n\n\n'
+    expect(req(parseHttpFile(content)).body).toBe('\n\nx\n\n')
+  })
+})

@@ -427,6 +427,9 @@
       "tls": "TLS: {{reason}}. The request was sent without it.",
       "http2Downgraded": "HTTP/2 was requested over plain HTTP; HTTP/1.1 was used.",
       "contentTypeReplaced": "Your Content-Type header was replaced by the multipart one (it carries the boundary).",
+      "headerNotSentExpect": "The {{name}} header was not sent: the 100-continue handshake is not supported.",
+      "headerNotSentLength": "The {{name}} header did not match the body and was not sent; the length was computed from the body.",
+      "headerNotSentManaged": "The {{name}} header was not sent: the connection manages it.",
       "envWriteKeyMissing": "The script set secret \"{{name}}\", but it could not be saved: the workspace is locked.",
       "envWriteKeyMismatch": "The script set secret \"{{name}}\", but it could not be saved: this environment's local values use a previous workspace key.",
       "envWriteFailed": "The script changed \"{{name}}\", but the change could not be saved to this environment's local values.",
@@ -1330,7 +1333,9 @@
       "nameRequired": "Name is required",
       "nameInvalid": "Name contains invalid characters",
       "domainRequired": "Domain is required",
-      "jarUnreadable": "This environment's cookie file could not be read (it may contain invalid JSON), so nothing was changed. Fix the file, or use Clear all to start over."
+      "domainInvalid": "Enter only a host name or IP address, without a scheme, port or path (for example localhost, not localhost:3000 or https://api.example.com). Nothing was saved.",
+      "jarUnreadable": "This environment's cookie file could not be read (it may contain invalid JSON), so nothing was changed. Fix the file, or use Clear all to start over.",
+      "identityConflict": "Another cookie with this name already exists for this domain and path, so nothing was saved. Change the name, domain or path, or edit that other cookie instead."
     }
   },
   "common": {

@@ -599,3 +599,27 @@ describe('CliReporter — CLI hardening', () => {
     expect(single(u)).toContain('not run: binary file not found: photo.png')
   })
 })
+
+// ISS-0034 — `-vv` prints the request as the wire sent it, repeats included.
+describe('CliReporter — repeated request headers', () => {
+  it('-vv prints every entry of the ordered list, in order', () => {
+    const unit: RequestUnit = {
+      ...detailUnit('a.http'),
+      request: {
+        method: 'GET',
+        url: 'https://api.example.com/x',
+        headers: { Accept: 'text/html' },
+        headerList: [
+          { name: 'Accept', value: 'application/json' },
+          { name: 'Accept', value: 'text/html' }
+        ]
+      }
+    }
+    const out = render(
+      { workspace: '/tmp/ws', environment: 'default', plannedUnits: 1, verbosity: 2 },
+      [unit],
+      summaryOf([unit], 0, 10)
+    ).out
+    expect(out).toMatch(/Accept: application\/json\n\s*Accept: text\/html\n/)
+  })
+})

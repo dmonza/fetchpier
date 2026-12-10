@@ -157,6 +157,12 @@ describe('multipart body — end-to-end via execute()', () => {
       ([k]) => k.toLowerCase() === 'content-type'
     )
     expect(cts).toEqual([['Content-Type', sent]])
+    // PIPE-015 (ISS-0034): the ordered list carries the encoder's Content-Type once, last, as sent.
+    const listCts = (result.request!.headerList ?? []).filter(
+      (h) => h.name.toLowerCase() === 'content-type'
+    )
+    expect(listCts).toEqual([{ name: 'Content-Type', value: sent }])
+    expect(result.request!.headerList?.at(-1)).toEqual({ name: 'Content-Type', value: sent })
   })
 
   it('CA-12: skips disabled parts when encoding for the wire', async () => {

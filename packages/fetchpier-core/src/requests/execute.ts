@@ -22,6 +22,7 @@ import {
   setRecordHeaderUnique,
   MASK_PRESERVING_MATERIALIZATION
 } from './auth'
+import { removeHeaders, setHeaderUnique } from '@shared/lib/headers'
 import { resolveRequestVariables, type ResolvedRequest } from './variables'
 import {
   splitUrlAndParams,
@@ -948,11 +949,39 @@ export async function execute(
   // a user-typed `content-type` for the generated one), so the snapshot never
   // lists a header that was not sent.
   const headersForSnapshot: Record<string, string> = { ...logWithAuth.headers }
+  // ISS-0034: the ordered list, when the request carried one, is what the wire
+  // sent (repeated names and their order), so the snapshot carries it too and
+  // applies the same overrides the client applied to `finalHeaderList`: the
+  // jar's `Cookie` (attached only when none was authored, so replacing equals
+  // the wire's push) and the encoder's `Content-Type`, appended last.
+  let headerListForSnapshot: HeaderEntry[] | undefined = logWithAuth.headerList
+    ? [...logWithAuth.headerList]
+    : undefined
   if (cookieHeaderValue !== undefined) {
     setRecordHeaderUnique(headersForSnapshot, 'Cookie', cookieHeaderValue)
+    if (headerListForSnapshot) {
+      headerListForSnapshot = setHeaderUnique(headerListForSnapshot, 'Cookie', cookieHeaderValue)
+    }
   }
   if (multipartEncoded) {
     setRecordHeaderUnique(headersForSnapshot, 'Content-Type', multipartEncoded.contentType)
+    if (headerListForSnapshot) {
+      headerListForSnapshot = setHeaderUnique(
+        headerListForSnapshot,
+        'Content-Type',
+        multipartEncoded.contentType
+      )
+    }
+  }
+  // ISS-0023: a header the transport left off the wire is left out of the record
+  // too, every case variant of it, as the client decided against the wire body.
+  for (const w of transportWarnings) {
+    if (w.code !== 'HEADER_NOT_SENT') continue
+    const lower = w.name.toLowerCase()
+    for (const key of Object.keys(headersForSnapshot)) {
+      if (key.toLowerCase() === lower) delete headersForSnapshot[key]
+    }
+    if (headerListForSnapshot) headerListForSnapshot = removeHeaders(headerListForSnapshot, w.name)
   }
 
   // Collect from the marker-bearing `resolved` fields (markers are gone in
@@ -985,6 +1014,7 @@ export async function execute(
     method: logResolved.method,
     url: logUrl,
     headers: headersForSnapshot,
+    ...(headerListForSnapshot ? { headerList: headerListForSnapshot } : {}),
     body: multipartEncoded !== undefined || binaryBody !== undefined ? undefined : logBody,
     multipartParts:
       multipartEncoded && logResolved.multipartParts

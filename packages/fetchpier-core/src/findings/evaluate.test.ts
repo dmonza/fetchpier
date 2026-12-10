@@ -121,6 +121,51 @@ describe('transport (CA-04, CA-05)', () => {
     const r = run(http('http://192.168.1.10/x', [['Authorization', 'Bearer t']]))
     expect(ids(r.items)).toContain('transport.plaintext-credentials')
   })
+
+  // ISS-0068: a supersession applies only while the superseding rule is enabled.
+  describe('supersession and disabled rules', () => {
+    const transport = (items: Finding[]): string[] =>
+      ids(items).filter((i) => i.startsWith('transport.'))
+
+    it.each([
+      [[['Authorization', 'Bearer SENTINEL']] as Array<[string, string]>],
+      [[['Cookie', 'sid=SENTINEL']] as Array<[string, string]>]
+    ])('credentials %j with plaintext-credentials disabled → plaintext', (headers) => {
+      const ex = http('http://team.example/x', headers)
+      const off = run(ex, { disabledRules: ['transport.plaintext-credentials'] })
+      expect(transport(off.items)).toEqual(['transport.plaintext'])
+      expect(one(off.items, 'transport.plaintext')?.evidence).toEqual({})
+      expect(run(ex).rulesApplied - off.rulesApplied).toBe(1)
+    })
+
+    it('plain http without credentials and plaintext-credentials disabled → plaintext once', () => {
+      const r = run(http('http://team.example/x'), {
+        disabledRules: ['transport.plaintext-credentials']
+      })
+      expect(transport(r.items)).toEqual(['transport.plaintext'])
+    })
+
+    it('credentials with plaintext disabled → plaintext-credentials only', () => {
+      const r = run(http('http://team.example/x', [['Authorization', 'Bearer t']]), {
+        disabledRules: ['transport.plaintext']
+      })
+      expect(transport(r.items)).toEqual(['transport.plaintext-credentials'])
+    })
+
+    it('both transport rules disabled → no transport finding', () => {
+      const r = run(http('http://team.example/x', [['Authorization', 'Bearer t']]), {
+        disabledRules: ['transport.plaintext', 'transport.plaintext-credentials']
+      })
+      expect(transport(r.items)).toEqual([])
+    })
+
+    it('loopback with plaintext-credentials disabled: still no transport finding', () => {
+      const r = run(http('http://localhost:3000/x', [['Authorization', 'Bearer t']]), {
+        disabledRules: ['transport.plaintext-credentials']
+      })
+      expect(transport(r.items)).toEqual([])
+    })
+  })
 })
 
 describe('tls (CA-03, CA-07..CA-10)', () => {
@@ -186,6 +231,37 @@ describe('tls (CA-03, CA-07..CA-10)', () => {
       'tls.verification-disabled'
     ])
     expect(one(r.items, 'tls.untrusted-certificate')?.evidence).toEqual({ error })
+  })
+
+  // ISS-0068: the expiry supersedes untrusted-certificate only while its rule is enabled.
+  describe('expired-certificate supersession and disabled rules', () => {
+    const expiredOff = { disabledRules: ['tls.certificate-expired'] }
+
+    it('expiry the only error, certificate-expired disabled → untrusted names CERT_HAS_EXPIRED', () => {
+      const ex = clean({ verifySsl: false, tls: expiredTls([]) })
+      const off = run(ex, expiredOff)
+      expect(ids(off.items)).toEqual(['tls.untrusted-certificate', 'tls.verification-disabled'])
+      expect(one(off.items, 'tls.untrusted-certificate')?.evidence).toEqual({
+        error: 'CERT_HAS_EXPIRED'
+      })
+      expect(run(ex).rulesApplied - off.rulesApplied).toBe(1)
+    })
+
+    it.each([
+      ['self-signed', ['DEPTH_ZERO_SELF_SIGNED_CERT'], 'DEPTH_ZERO_SELF_SIGNED_CERT'],
+      ['not checked', undefined, 'CERT_HAS_EXPIRED']
+    ])('expired and %s, certificate-expired disabled → still names %s', (_l, masked, error) => {
+      const r = run(clean({ verifySsl: false, tls: expiredTls(masked) }), expiredOff)
+      expect(ids(r.items)).toEqual(['tls.untrusted-certificate', 'tls.verification-disabled'])
+      expect(one(r.items, 'tls.untrusted-certificate')?.evidence).toEqual({ error })
+    })
+
+    it('expiry the only error, untrusted-certificate disabled → expiry only', () => {
+      const r = run(clean({ verifySsl: false, tls: expiredTls([]) }), {
+        disabledRules: ['tls.untrusted-certificate']
+      })
+      expect(ids(r.items)).toEqual(['tls.certificate-expired', 'tls.verification-disabled'])
+    })
   })
 
   it('CERT_HAS_EXPIRED on a certificate the evaluation clock still finds valid is untrusted', () => {

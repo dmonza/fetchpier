@@ -183,3 +183,41 @@ describe('findRequestSeparators', () => {
     expect(findRequestSeparators(lines)).toEqual([3])
   })
 })
+
+// ISS-0060: a bare `###` that closes the file (nothing but blank or comment lines
+// after it) is a separator with an empty remainder, so it lands in the tail and
+// not in the last request's body. A labeled `### Heading` there stays body.
+describe('findRequestSeparators — a trailing bare ### (ISS-0060)', () => {
+  it.each([
+    ['after a JSON body, with a final newline', ['POST https://a/1', '', '{"a":1}', '', '###', '']],
+    ['with no final newline', ['GET https://a/1', '', '###']],
+    ['right after the request line', ['GET https://a/1', '###', '']],
+    ['with trailing spaces and tabs', ['GET https://a/1', '', '### \t ', '']],
+    [
+      'followed only by blank and comment lines',
+      ['GET https://a/1', '', '###', '', '# note', '// another', '', '']
+    ]
+  ])('splits at a bare ### that closes the file: %s', (_name, lines) => {
+    expect(findRequestSeparators(lines)).toEqual([lines.findIndex((l) => l.startsWith('###'))])
+  })
+
+  it('splits at every separator of a multi-request file that ends in a bare ###', () => {
+    const lines = ['GET https://a/1', '', '###', 'GET https://a/2', '', '###', '']
+    expect(findRequestSeparators(lines)).toEqual([2, 5])
+  })
+
+  it.each([
+    ['a labeled heading', ['POST https://a/1', '', 'notes', '', '### Heading', '']],
+    ['a labeled heading followed by comments', ['POST https://a/1', '', 'x', '### Title', '# c']],
+    ['a deeper Markdown heading', ['POST https://a/1', '', 'notes', '####', '']],
+    ['an indented ###', ['POST https://a/1', '', 'notes', '  ###', '']],
+    ['a bare ### followed by prose', ['POST https://a/1', '', 'notes', '###', 'more prose', '']]
+  ])('keeps the line in the body: %s', (_name, lines) => {
+    expect(findRequestSeparators(lines)).toEqual([])
+  })
+
+  it('does not split at a bare ### above the first request line, even at EOF (FMT-03)', () => {
+    expect(findRequestSeparators(['# note', '###', ''])).toEqual([])
+    expect(findRequestSeparators(['###'])).toEqual([])
+  })
+})

@@ -1,6 +1,8 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
+import { isIPv6 } from 'net'
+import { domainToASCII } from 'url'
 import {
   Cookie as LibCookie,
   canonicalDomain,
@@ -23,6 +25,8 @@ import {
   snapshotFromSetCookie
 } from './cookie-store'
 
+// eslint-disable-next-line no-control-regex
+const NON_ASCII = /[^\u0000-\u007f]/
 const STATE_DIR = '.state'
 const COOKIES_FILE = 'cookies.json'
 
@@ -89,9 +93,13 @@ async function cookieFilePath(workspacePath: string, environmentId: string): Pro
  * on disk (REQ-0115 §6.8).
  */
 function normalizeRecord(raw: Cookie): Cookie {
+  const domain = (raw.domain ?? '').toLowerCase()
   return {
     ...raw,
-    domain: (raw.domain ?? '').toLowerCase(),
+    // ISS-0044: a Unicode domain stored before authored domains were
+    // canonicalized (or typed into the file) is read as its punycode form, the
+    // only form a send can match. Nothing else about a stored domain changes.
+    domain: NON_ASCII.test(domain) ? domainToASCII(domain) || domain : domain,
     path: raw.path || '/',
     hostOnly: typeof raw.hostOnly === 'boolean' ? raw.hostOnly : true
   }
@@ -114,6 +122,50 @@ export class CookieJarReadError extends Error {
     super(`COOKIE_JAR_UNREADABLE: cannot read the cookie jar ${filePath}: ${reason}`)
     this.name = 'CookieJarReadError'
     Object.setPrototypeOf(this, CookieJarReadError.prototype)
+  }
+}
+
+/**
+ * An edit would give a cookie the identity — (domain, path, name), after the
+ * domain is normalized — that another stored cookie already holds. Two records
+ * with one identity cannot coexist: the store a send seeds keeps one per
+ * identity, so the next send would attach only one and could drop the other
+ * from the file without a word. The edit is refused before anything is written
+ * and the form says why (ISS-0041). The message leads with the code, which
+ * survives IPC where the property does not; it names the identity, never the
+ * value.
+ */
+export class CookieIdentityConflictError extends Error {
+  readonly code = 'COOKIE_IDENTITY_CONFLICT'
+  constructor(
+    readonly cookieId: string,
+    readonly conflictingId: string,
+    identity: { domain: string; path: string; name: string }
+  ) {
+    super(
+      `COOKIE_IDENTITY_CONFLICT: another cookie named "${identity.name}" already exists for domain "${identity.domain}" and path "${identity.path}"`
+    )
+    this.name = 'CookieIdentityConflictError'
+    Object.setPrototypeOf(this, CookieIdentityConflictError.prototype)
+  }
+}
+
+/**
+ * A hand-authored domain that no request host could ever equal — it carries a
+ * scheme, a port, a path or another URL part, or is empty (ISS-0044). Stored, it
+ * would show in the panel and never be sent. Refused before anything is written,
+ * by `upsert` and `update` alike, so every caller applies the rule; the form says
+ * why. The message leads with the code, which survives IPC where the property
+ * does not, and names the domain as typed.
+ */
+export class CookieDomainInvalidError extends Error {
+  readonly code = 'COOKIE_DOMAIN_INVALID'
+  constructor(readonly domain: string) {
+    super(
+      `COOKIE_DOMAIN_INVALID: ${JSON.stringify(domain)} is not a cookie domain: use a host name or IP address, with no scheme, port or path`
+    )
+    this.name = 'CookieDomainInvalidError'
+    Object.setPrototypeOf(this, CookieDomainInvalidError.prototype)
   }
 }
 
@@ -329,8 +381,42 @@ function normalizeAuthoredDomain(cookie: Omit<Cookie, 'id' | 'createdAt' | 'upda
   hostOnly: boolean
 } {
   const raw = (cookie.domain ?? '').trim().toLowerCase()
-  if (raw.startsWith('.')) return { domain: raw.slice(1), hostOnly: false }
-  return { domain: raw, hostOnly: cookie.hostOnly }
+  const wide = raw.startsWith('.')
+  const domain = canonicalAuthoredHost(wide ? raw.slice(1) : raw)
+  if (domain === null) throw new CookieDomainInvalidError(raw)
+  return { domain, hostOnly: wide ? false : cookie.hostOnly }
+}
+
+/**
+ * Code points a host never contains (path, query, fragment, user info,
+ * whitespace, brackets outside an IPv6 literal): a domain carrying one is a URL
+ * or a typo, and the request host it would have to equal never has it.
+ */
+const NOT_IN_A_HOST = /[\s/\\?#@[\]]/
+
+/**
+ * The form the send path looks a cookie up by (ISS-0044): the library matches
+ * against the request URL's host, which is punycode and has no port. A
+ * hand-authored domain is stored in that form — an IDN as punycode, a bracketed
+ * IPv6 literal without its brackets — or refused (`null`) when no request host
+ * could ever equal it: a scheme, a port, a path, or nothing at all (RFC 6265
+ * §5.2.3: a cookie domain is a host, without a port). An IPv6 literal is the one
+ * host that contains colons, so a colon is a port or a scheme only outside one.
+ */
+function canonicalAuthoredHost(typed: string): string | null {
+  let host = typed
+  if (host.startsWith('[') && host.endsWith(']') && isIPv6(host.slice(1, -1))) {
+    host = host.slice(1, -1)
+  }
+  if (host === '' || NOT_IN_A_HOST.test(host)) return null
+  if (host.includes(':') && !isIPv6(host)) return null
+  // The library canonicalizes a non-ASCII or IPv6 value through the URL parser,
+  // which throws on what no host can be (a zone id, a full-width colon, `%`).
+  try {
+    return canonicalDomain(host) || null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -395,6 +481,14 @@ export async function update(
       createdAt: jar.cookies[idx].createdAt,
       updatedAt: new Date().toISOString()
     }
+    // ISS-0041: `upsert` deduplicates on the identity; an edit must not create
+    // the duplicate either. Checked on the normalized identity, under the lock,
+    // before anything is written.
+    const key = identityKey(updated.domain, updated.path, updated.name)
+    const conflict = jar.cookies.find(
+      (c, i) => i !== idx && identityKey(c.domain, c.path, c.name) === key
+    )
+    if (conflict) throw new CookieIdentityConflictError(cookieId, conflict.id, updated)
     jar.cookies[idx] = updated
     await writeJar(workspacePath, { environmentId, cookies: dropExpired(jar.cookies) })
     return updated

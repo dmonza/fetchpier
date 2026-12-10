@@ -18,7 +18,9 @@ import {
   parseActivityLog as _parseActivityLog,
   type ActivityLogFile
 } from '@fetchpier/core/activity-log'
+import { headersToRecord } from '@shared/lib/headers'
 import type {
+  HeaderEntry,
   HistoryEntry,
   HttpRequest,
   HttpResponse,
@@ -86,10 +88,13 @@ function parseSettingsBlock(lines: string[]): WorkspaceHttpSettings | undefined 
  * Split a raw HTTP message. A repeated header name (any casing) accumulates
  * into its first key, joined with `", "` as a live response's record is; the
  * `Set-Cookie` lines are also kept one per cookie, since that join is ambiguous.
+ * `list` holds every header line as its own entry, in order (ISS-0034: the
+ * request a run sent, repeated names included).
  */
 function parseHttpMessage(raw: string): {
   firstLine: string
   headers: Record<string, string>
+  list: HeaderEntry[]
   setCookie: string[]
   body: string
 } {
@@ -100,6 +105,7 @@ function parseHttpMessage(raw: string): {
   const headers: Record<string, string> = {}
   const keyByLower = new Map<string, string>()
   const setCookie: string[] = []
+  const list: HeaderEntry[] = []
   for (; i < lines.length; i++) {
     const line = lines[i]!
     if (line === '') {
@@ -112,6 +118,7 @@ function parseHttpMessage(raw: string): {
     let v = line.slice(colon + 1)
     if (v.startsWith(' ')) v = v.slice(1)
     const lower = k.toLowerCase()
+    list.push({ name: k, value: v })
     if (lower === 'set-cookie') setCookie.push(v)
     const existing = keyByLower.get(lower)
     if (existing === undefined) {
@@ -124,7 +131,7 @@ function parseHttpMessage(raw: string): {
   const bodyLines = lines.slice(i)
   let body = bodyLines.join('\n')
   if (body.endsWith('\n')) body = body.slice(0, -1)
-  return { firstLine, headers, setCookie, body }
+  return { firstLine, headers, list, setCookie, body }
 }
 
 /** `METHOD URL …` with the `.http` parser's method grammar, or null. */
@@ -301,10 +308,14 @@ export function activityLogToHistoryEntry(file: ActivityLogFile): HistoryEntry {
         }
       : undefined
 
+  // ISS-0034: the request's header lines are what the wire sent, repeats
+  // included, so the rebuilt request carries them as its ordered `headerList`
+  // with the record as its last-wins view (the `HttpRequest` contract).
   const request: HttpRequest = {
     method,
     url,
-    headers: req.headers,
+    headers: headersToRecord(req.list),
+    headerList: req.list,
     body: req.body || undefined
   }
   const response: HttpResponse = {

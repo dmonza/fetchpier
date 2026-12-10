@@ -1,11 +1,13 @@
 import type {
   BodyType,
+  HeaderEntry,
   HistoryEntry,
   KeyValuePair,
   RawSubtype,
   RequestEditorState
 } from '../../../shared/types'
 import { splitFormBody, splitUrlAndParams } from '@shared/lib/query-string'
+import { getHeader, recordToHeaders } from '@shared/lib/headers'
 
 /**
  * Editor states rebuilt from an activity-log entry, for the history surfaces:
@@ -19,11 +21,11 @@ import { splitFormBody, splitUrlAndParams } from '@shared/lib/query-string'
 
 /** The read-only tab's request: body mode inferred from the recorded `Content-Type`. */
 export function historyViewRequest(entry: HistoryEntry): RequestEditorState {
-  const { method, url, headers, body } = entry.request
+  const { method, url, body } = entry.request
+  const headers = recordedHeaders(entry)
   const { baseUrl, params } = splitUrlAndParams(url)
 
-  const contentType =
-    Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? ''
+  const contentType = getHeader(headers, 'content-type') ?? ''
   const ct = contentType.toLowerCase()
 
   let bodyType: BodyType = 'none'
@@ -100,11 +102,11 @@ const BINARY_BODY_PLACEHOLDER = /^\[binary body, \d+ bytes, content-type: [^\n\]
  * says what was left out, so the caller can warn.
  */
 export function historyRepeatRebuild(entry: HistoryEntry): HistoryRepeatRebuild {
-  const { method, url, headers, body } = entry.request
+  const { method, url, body } = entry.request
+  const headers = recordedHeaders(entry)
   const { baseUrl, params } = splitUrlAndParams(url)
 
-  const contentType =
-    Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? ''
+  const contentType = getHeader(headers, 'content-type') ?? ''
   const trimmedBody = (body ?? '').trim()
   const placeholderBody =
     trimmedBody !== '' &&
@@ -114,12 +116,12 @@ export function historyRepeatRebuild(entry: HistoryEntry): HistoryRepeatRebuild 
 
   let auth = false
   let cookie = false
-  const kept: Record<string, string> = {}
-  for (const [key, value] of Object.entries(headers)) {
-    const name = key.toLowerCase()
-    if (name === 'authorization' && REDACTED_AUTHORIZATION.test(value.trim())) auth = true
+  const kept: HeaderEntry[] = []
+  for (const header of headers) {
+    const name = header.name.toLowerCase()
+    if (name === 'authorization' && REDACTED_AUTHORIZATION.test(header.value.trim())) auth = true
     else if (name === 'cookie') cookie = true
-    else if (!(placeholderBody && name === 'content-type')) kept[key] = value
+    else if (!(placeholderBody && name === 'content-type')) kept.push(header)
   }
 
   const omitted: RepeatOmission[] = []
@@ -152,10 +154,18 @@ export function historyRepeatRequest(entry: HistoryEntry): RequestEditorState {
   return historyRepeatRebuild(entry).request
 }
 
-function headerRows(headers: Record<string, string>): KeyValuePair[] {
-  return Object.entries(headers).map(([key, value], i) => ({
+/**
+ * The recorded request headers, in order: the ordered list the run file's
+ * reader rebuilds (repeated names kept, ISS-0034), else the record.
+ */
+function recordedHeaders(entry: HistoryEntry): HeaderEntry[] {
+  return entry.request.headerList ?? recordToHeaders(entry.request.headers)
+}
+
+function headerRows(headers: HeaderEntry[]): KeyValuePair[] {
+  return headers.map(({ name, value }, i) => ({
     id: `h-${i}`,
-    key,
+    key: name,
     value,
     enabled: true
   }))

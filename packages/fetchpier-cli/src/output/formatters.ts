@@ -2,6 +2,13 @@
 // the JSON/JUnit/HTML reporters can share identical number/size rendering and so
 // they are trivially unit-testable.
 
+import type { HeaderEntry } from '@shared/types'
+
+/** A header record as an ordered list (insertion order), for the printers. */
+export function headerEntries(record: Record<string, string>): HeaderEntry[] {
+  return Object.entries(record).map(([name, value]) => ({ name, value }))
+}
+
 /** Format a millisecond duration: `142ms`, `1.20s`, `2m 3s`. */
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`
@@ -75,24 +82,35 @@ export function redactHeaders(
   apiKey?: ApiKeyCredential
 ): Record<string, string> {
   if (showSecrets) return { ...headers }
-  const apiKeyHeader = apiKey?.location === 'header' ? apiKey.name.trim().toLowerCase() : undefined
   const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(headers)) {
-    const lower = k.toLowerCase()
-    if (SECRET_HEADER_RE.test(k)) {
-      const space = v.indexOf(' ')
-      out[k] = space > 0 ? `${v.slice(0, space)} ${REDACTED}` : REDACTED
-    } else if (apiKeyHeader !== undefined && lower === apiKeyHeader) {
-      out[k] = REDACTED
-    } else if (lower === 'cookie') {
-      out[k] = redactCookieHeader(v)
-    } else if (lower === 'set-cookie') {
-      out[k] = redactSetCookieHeader(v)
-    } else {
-      out[k] = v
-    }
-  }
+  for (const [k, v] of Object.entries(headers)) out[k] = redactHeaderValue(k, v, apiKey)
   return out
+}
+
+/**
+ * The ordered header list (repeated names kept, ISS-0034) redacted entry by
+ * entry with the rules of {@link redactHeaders}.
+ */
+export function redactHeaderList(
+  headers: HeaderEntry[],
+  showSecrets = false,
+  apiKey?: ApiKeyCredential
+): HeaderEntry[] {
+  if (showSecrets) return headers.map((h) => ({ ...h }))
+  return headers.map(({ name, value }) => ({ name, value: redactHeaderValue(name, value, apiKey) }))
+}
+
+function redactHeaderValue(name: string, value: string, apiKey?: ApiKeyCredential): string {
+  const lower = name.toLowerCase()
+  const apiKeyHeader = apiKey?.location === 'header' ? apiKey.name.trim().toLowerCase() : undefined
+  if (SECRET_HEADER_RE.test(name)) {
+    const space = value.indexOf(' ')
+    return space > 0 ? `${value.slice(0, space)} ${REDACTED}` : REDACTED
+  }
+  if (apiKeyHeader !== undefined && lower === apiKeyHeader) return REDACTED
+  if (lower === 'cookie') return redactCookieHeader(value)
+  if (lower === 'set-cookie') return redactSetCookieHeader(value)
+  return value
 }
 
 function escapeRegExp(s: string): string {

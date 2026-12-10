@@ -2,7 +2,8 @@ import { homedir } from 'node:os'
 import type { Colors } from '../output/colors'
 import { activityLog } from '@fetchpier/core'
 import type { RequestUnit, RunSummary, Verbosity } from '../types'
-import { formatDuration, formatSize, truncateBody } from '../output/formatters'
+import type { HeaderEntry } from '@shared/types'
+import { formatDuration, formatSize, headerEntries, truncateBody } from '../output/formatters'
 import type { GlyphSet } from '../output/glyphs'
 import { findingMessage } from '../output/findings-messages'
 import type { Reporter, RunMeta, UnitStart } from './types'
@@ -225,7 +226,9 @@ export class CliReporter implements Reporter {
   // ── Verbose details (-vv headers, -vvv bodies) ──────────────────────────────
 
   private printRequestDetails(unit: RequestUnit, indent: string): void {
-    if (this.verbosity >= 2) this.printHeaders(unit.request.headers, indent)
+    if (this.verbosity >= 2) {
+      this.printHeaders(unit.request.headerList ?? headerEntries(unit.request.headers), indent)
+    }
     if (this.verbosity >= 3 && unit.request.body !== undefined && unit.request.body !== '') {
       this.printBody(unit.request.body, unit.request.headers, false, false, indent)
     }
@@ -233,7 +236,7 @@ export class CliReporter implements Reporter {
 
   private printResponseDetails(unit: RequestUnit, indent: string): void {
     if (!unit.response) return
-    if (this.verbosity >= 2) this.printHeaders(unit.response.headers, indent)
+    if (this.verbosity >= 2) this.printHeaders(headerEntries(unit.response.headers), indent)
     if (this.verbosity >= 3 && unit.response.body !== '') {
       this.printBody(
         unit.response.body,
@@ -245,8 +248,8 @@ export class CliReporter implements Reporter {
     }
   }
 
-  private printHeaders(headers: Record<string, string>, indent: string): void {
-    for (const [k, v] of Object.entries(headers)) this.line(`${indent}${k}: ${v}`)
+  private printHeaders(headers: HeaderEntry[], indent: string): void {
+    for (const { name, value } of headers) this.line(`${indent}${name}: ${value}`)
   }
 
   private printBody(

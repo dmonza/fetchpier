@@ -323,8 +323,10 @@ export function serializeRequest(state: RequestEditorState, requestId?: string):
     bodyText = body
   }
   // A raw/form body is written verbatim — trailing blank lines and the presence
-  // or absence of a final newline are content and must round-trip (CA-06).
-  const hasRawBody = !isMultipart && !isBinary && bodyType !== 'none' && bodyText !== ''
+  // or absence of a final newline are content and must round-trip (CA-06). A
+  // body with no non-blank character is no body, as the parser reads it
+  // (ISS-0061): it is not written, nor is its `# @rawSubtype`.
+  const hasRawBody = !isMultipart && !isBinary && bodyType !== 'none' && bodyText.trim() !== ''
 
   const lines: string[] = []
 

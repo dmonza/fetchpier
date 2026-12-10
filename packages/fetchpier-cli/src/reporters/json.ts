@@ -45,7 +45,8 @@ export class JsonReporter implements Reporter {
 
   async finalize(): Promise<void> {
     if (!this.summary) return
-    const base = this.opts.noBody ? stripBodies(this.summary) : this.summary
+    const shaped = withoutHeaderLists(this.summary)
+    const base = this.opts.noBody ? stripBodies(shaped) : shaped
     // Additive: a consumer written against the previous shape is unaffected.
     const payload = this.warnings.length > 0 ? { ...base, warnings: this.warnings } : base
     const json = JSON.stringify(payload, null, 2)
@@ -54,6 +55,23 @@ export class JsonReporter implements Reporter {
     } else {
       await fs.writeFile(this.opts.output, json, 'utf-8')
     }
+  }
+}
+
+/**
+ * The summary without `request.headerList` on any unit. The ordered list is
+ * for the text and HTML reporters; the JSON report keeps its `headers` record
+ * shape (owner decision, ISS-0034), so the field is left out explicitly rather
+ * than leaking into a public report contract.
+ */
+function withoutHeaderLists(summary: RunSummary): RunSummary {
+  return {
+    ...summary,
+    units: summary.units.map((u): RequestUnit => {
+      if (u.request.headerList === undefined) return u
+      const { headerList: _headerList, ...request } = u.request
+      return { ...u, request }
+    })
   }
 }
 

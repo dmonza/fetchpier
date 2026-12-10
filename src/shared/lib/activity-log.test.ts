@@ -311,3 +311,45 @@ describe('shared/lib/activity-log', () => {
     expect(pre.logs[1]!.args[0]).toContain('info')
   })
 })
+
+// ISS-0034 — a header the wire sent more than once is one request line per
+// value in the run file; the reader keeps each, in order.
+describe('activityLogToHistoryEntry — repeated request headers', () => {
+  const raw =
+    '# @run-id: r-1\n' +
+    '\n' +
+    'GET https://api.example.com/x HTTP/1.1\n' +
+    'Accept: application/json\n' +
+    'X-Trace: abc\n' +
+    'accept: text/plain\n' +
+    'Accept: text/html\n' +
+    '\n' +
+    '\n' +
+    '### Response\n' +
+    '\n' +
+    'HTTP/1.1 200 OK\n' +
+    'Vary: Accept\n' +
+    'Vary: Origin\n' +
+    '\n' +
+    'ok\n'
+
+  it('rebuilds the request with every header line, in order', () => {
+    const entry = historyEntryFromRaw(raw)
+    expect(entry.request.headerList).toEqual([
+      { name: 'Accept', value: 'application/json' },
+      { name: 'X-Trace', value: 'abc' },
+      { name: 'accept', value: 'text/plain' },
+      { name: 'Accept', value: 'text/html' }
+    ])
+    // The record is the request's lossy last-wins view of the list.
+    expect(entry.request.headers).toEqual({
+      Accept: 'text/html',
+      'X-Trace': 'abc',
+      accept: 'text/plain'
+    })
+  })
+
+  it('leaves the response record as before (repeats joined)', () => {
+    expect(historyEntryFromRaw(raw).response.headers).toEqual({ Vary: 'Accept, Origin' })
+  })
+})

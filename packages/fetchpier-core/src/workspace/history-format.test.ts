@@ -531,3 +531,58 @@ describe('historyEntryToActivityLog — script results order', () => {
     ).toEqual(['log: before', 'log: after', 'pass: status'])
   })
 })
+
+// ISS-0034 — the run file's request is the one the wire sent: a header repeated
+// on the wire is one line per value, in order; the run-file format is unchanged.
+describe('historyEntryToActivityLog — repeated request headers', () => {
+  it('writes every entry of the snapshot list, in order', () => {
+    const entry: HistoryEntry = baseEntry({
+      request: { method: 'GET', url: 'x', headers: {} },
+      wireRequest: {
+        method: 'GET',
+        url: 'https://api.test/x',
+        headers: { Accept: 'text/html', 'X-Trace': 'abc' },
+        headerList: [
+          { name: 'Accept', value: 'application/json' },
+          { name: 'X-Trace', value: 'abc' },
+          { name: 'Accept', value: 'text/html' }
+        ]
+      }
+    })
+    const lines = historyEntryToActivityLog(entry).requestRaw.split('\n')
+    expect(lines.slice(0, 5)).toEqual([
+      'GET https://api.test/x HTTP/1.1',
+      'Accept: application/json',
+      'X-Trace: abc',
+      'Accept: text/html',
+      ''
+    ])
+  })
+
+  it('redacts the credential of every Authorization entry', () => {
+    const entry: HistoryEntry = baseEntry({
+      request: { method: 'GET', url: 'x', headers: {} },
+      wireRequest: {
+        method: 'GET',
+        url: 'x',
+        headers: { authorization: 'token-two' },
+        headerList: [
+          { name: 'Authorization', value: 'Bearer token-one' },
+          { name: 'authorization', value: 'token-two' }
+        ]
+      }
+    })
+    const raw = historyEntryToActivityLog(entry).requestRaw
+    expect(raw).toContain('Authorization: Bearer <redacted>\nauthorization: <redacted>\n')
+    expect(raw).not.toContain('token-one')
+    expect(raw).not.toContain('token-two')
+  })
+
+  it('falls back to the record when the snapshot has no list', () => {
+    const entry: HistoryEntry = baseEntry({
+      request: { method: 'GET', url: 'x', headers: {} },
+      wireRequest: { method: 'GET', url: 'x', headers: { Accept: 'text/html' } }
+    })
+    expect(historyEntryToActivityLog(entry).requestRaw).toContain('\nAccept: text/html\n')
+  })
+})

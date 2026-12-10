@@ -28,6 +28,11 @@ import { decodeBody } from './decode-body'
 import { decodeResponseText } from './decode-text'
 import { fillReasonPhrase } from '../activity-log/reason-phrase'
 import { isProbablyUtf8 } from '../activity-log/binary'
+import {
+  normalizeWireHeaderList,
+  normalizeWireHeaderRecord,
+  type DroppedHeader
+} from './wire-headers'
 
 /** Name of the abort reason an adapter's request timer uses (see {@link timeoutAbortReason}). */
 export const TIMEOUT_ABORT_NAME = 'TimeoutError'
@@ -818,6 +823,18 @@ export async function sendRequestWithRaw(
   const prepared = prepareBodyForUndici(httpRequest.method, effectiveBody)
   // A streamed body states its length unless the user did (see prepareBodyForUndici).
   const declaredLength = prepared.streamed ? String(prepared.streamed.byteLength) : undefined
+  // The headers the transport owns (framing, connection, `Expect`, a stale
+  // `Content-Length`) are left off the wire, each named once (ISS-0023): undici
+  // refuses them, which used to fail the whole send before a byte left.
+  const bodyLength =
+    effectiveBody == null
+      ? 0
+      : typeof effectiveBody === 'string'
+        ? Buffer.byteLength(effectiveBody)
+        : effectiveBody.byteLength
+  const reportDropped = (dropped: DroppedHeader[]): void => {
+    for (const { name, reason } of dropped) onWarning?.({ code: 'HEADER_NOT_SENT', name, reason })
+  }
 
   // When the request carries the ordered `headerList`, send undici the
   // positional array form (`[name, value, …]`) so order **and** duplicate names
@@ -825,7 +842,9 @@ export async function sendRequestWithRaw(
   // Otherwise fall back to the lossy record (legacy / importer-built requests).
   let headers: Record<string, string> | string[]
   if (httpRequest.headerList) {
-    let list = [...httpRequest.headerList]
+    const wire = normalizeWireHeaderList(httpRequest.headerList, bodyLength)
+    reportDropped(wire.dropped)
+    let list = [...wire.headers]
     if (!hasHeader(list, 'user-agent')) {
       list.push({ name: 'User-Agent', value: userAgent })
     }
@@ -846,9 +865,9 @@ export async function sendRequestWithRaw(
     const hasUserAgent = Object.keys(httpRequest.headers).some(
       (k) => k.toLowerCase() === 'user-agent'
     )
-    let record = hasUserAgent
-      ? httpRequest.headers
-      : { ...httpRequest.headers, 'User-Agent': userAgent }
+    const wire = normalizeWireHeaderRecord(httpRequest.headers, bodyLength)
+    reportDropped(wire.dropped)
+    let record = hasUserAgent ? wire.headers : { ...wire.headers, 'User-Agent': userAgent }
 
     if (options.multipartBody) {
       // Find any existing Content-Type variant in the headers map and replace

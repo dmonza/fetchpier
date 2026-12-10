@@ -316,3 +316,81 @@ describe('PIPE-012 — an HTTPS proxy signed by a custom CA (ENG-08)', () => {
     expect(response.body).toBe('via-proxy')
   })
 })
+
+// ── ISS-0023: hand-written headers the transport owns ───────────────────────
+
+describe('PIPE-013 — hand-written framing and connection headers do not fail the send (ISS-0023)', () => {
+  const sendWith = async (
+    extra: Array<{ name: string; value: string }>,
+    method = 'POST'
+  ): Promise<{ status: number; warnings: unknown[] }> => {
+    const warnings: unknown[] = []
+    const headerList = [{ name: 'Content-Type', value: 'application/json' }, ...extra]
+    const { response } = await sendRequestWithRaw(
+      {
+        method,
+        url: `${target.origin}/items`,
+        headers: Object.fromEntries(headerList.map((h) => [h.name, h.value])),
+        headerList,
+        body: BODY
+      },
+      { settings: settings(), onWarning: (w) => warnings.push(w) }
+    )
+    return { status: response.status, warnings }
+  }
+
+  it.each([
+    ['Transfer-Encoding', 'chunked', 'TRANSPORT_MANAGED'],
+    ['Keep-Alive', 'timeout=5', 'TRANSPORT_MANAGED'],
+    ['Upgrade', 'websocket', 'TRANSPORT_MANAGED'],
+    ['Expect', '100-continue', 'EXPECT_UNSUPPORTED']
+  ])('sends a request carrying %s without it, and names it', async (name, value, reason) => {
+    const { status, warnings } = await sendWith([{ name, value }])
+    expect(status).toBe(200)
+    expect(target.seen).toHaveLength(1)
+    expect(target.seen[0].headers[name.toLowerCase()]).toBeUndefined()
+    expect(target.seen[0].headers['content-length']).toBe('8')
+    expect(target.seen[0].body).toBe(BODY)
+    expect(warnings).toEqual([{ code: 'HEADER_NOT_SENT', name, reason }])
+  })
+
+  it.each(['POST', 'DELETE'])(
+    'replaces a stale Content-Length on %s with the body length',
+    async (method) => {
+      const { status, warnings } = await sendWith([{ name: 'Content-Length', value: '3' }], method)
+      expect(status).toBe(200)
+      expect(target.seen[0].headers['content-length']).toBe('8')
+      expect(target.seen[0].body).toBe(BODY)
+      expect(warnings).toEqual([
+        { code: 'HEADER_NOT_SENT', name: 'Content-Length', reason: 'LENGTH_MISMATCH' }
+      ])
+    }
+  )
+
+  it('sends a Content-Length that matches the body as written, without an advisory', async () => {
+    const { status, warnings } = await sendWith([{ name: 'Content-Length', value: '8' }])
+    expect(status).toBe(200)
+    expect(target.seen[0].headers['content-length']).toBe('8')
+    expect(warnings).toEqual([])
+  })
+
+  it('applies the same rule to a request without the ordered header list', async () => {
+    const warnings: unknown[] = []
+    const { response } = await sendRequestWithRaw(
+      {
+        method: 'POST',
+        url: `${target.origin}/items`,
+        headers: { 'keep-alive': 'timeout=5', 'Content-Length': '99' },
+        body: BODY
+      },
+      { settings: settings(), onWarning: (w) => warnings.push(w) }
+    )
+    expect(response.status).toBe(200)
+    expect(target.seen[0].headers['keep-alive']).toBeUndefined()
+    expect(target.seen[0].headers['content-length']).toBe('8')
+    expect(warnings).toEqual([
+      { code: 'HEADER_NOT_SENT', name: 'keep-alive', reason: 'TRANSPORT_MANAGED' },
+      { code: 'HEADER_NOT_SENT', name: 'Content-Length', reason: 'LENGTH_MISMATCH' }
+    ])
+  })
+})

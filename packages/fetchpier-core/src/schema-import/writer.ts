@@ -215,6 +215,22 @@ export async function writeSchemaToDisk(
   }
 }
 
+/**
+ * An imported summary/description as `# ` comment lines that load back as
+ * comments, whatever the text holds (ISS-0108):
+ * - split on CRLF, a bare CR and LF, the three breaks the parser normalizes,
+ *   so no part of the text lands on a line of its own without the `#`;
+ * - a line whose text starts with `@` (after optional spaces) is written as
+ *   `# > …`: every directive the parser reads is `#\s*@…`, and `#\s*>`
+ *   matches none of them. The prefix is plain text and stays on load.
+ */
+function descriptionToComments(text: string): string {
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((line) => (/^\s*@/.test(line) ? `# > ${line}` : `# ${line}`))
+    .join('\n')
+}
+
 async function writeOperation(
   op: IntermediateOperation,
   collectionPath: string,
@@ -264,13 +280,7 @@ async function writeOperation(
   }
 
   let content = serializeRequest(op.editorState, op.id)
-  if (op.comment) {
-    const commentLines = op.comment
-      .split(/\r?\n/)
-      .map((l) => `# ${l}`)
-      .join('\n')
-    content = `${commentLines}\n${content}`
-  }
+  if (op.comment) content = `${descriptionToComments(op.comment)}\n${content}`
   await atomicWriteFile(filePath, content)
   run.written.add(filePath.toLowerCase())
   return true

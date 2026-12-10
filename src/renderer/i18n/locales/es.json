@@ -427,6 +427,9 @@
       "tls": "TLS: {{reason}}. El request se envió sin ese material.",
       "http2Downgraded": "Se pidió HTTP/2 sobre HTTP sin TLS; se usó HTTP/1.1.",
       "contentTypeReplaced": "Tu header Content-Type se reemplazó por el de multipart (lleva el boundary).",
+      "headerNotSentExpect": "El header {{name}} no se envió: el handshake 100-continue no está soportado.",
+      "headerNotSentLength": "El header {{name}} no coincidía con el body y no se envió; la longitud se calculó a partir del body.",
+      "headerNotSentManaged": "El header {{name}} no se envió: lo maneja la conexión.",
       "envWriteKeyMissing": "El script asignó el secreto \"{{name}}\", pero no se pudo guardar: el workspace está bloqueado.",
       "envWriteKeyMismatch": "El script asignó el secreto \"{{name}}\", pero no se pudo guardar: los valores locales de este environment usan una clave anterior del workspace.",
       "envWriteFailed": "El script cambió \"{{name}}\", pero el cambio no se pudo guardar en los valores locales de este environment.",
@@ -1330,7 +1333,9 @@
       "nameRequired": "El nombre es obligatorio",
       "nameInvalid": "El nombre contiene caracteres inválidos",
       "domainRequired": "El dominio es obligatorio",
-      "jarUnreadable": "No se pudo leer el archivo de cookies de este entorno (puede contener JSON inválido), así que no se cambió nada. Corregí el archivo o usá Limpiar todo para empezar de nuevo."
+      "domainInvalid": "Ingresá solo un nombre de host o una dirección IP, sin esquema, puerto ni ruta (por ejemplo localhost, no localhost:3000 ni https://api.example.com). No se guardó nada.",
+      "jarUnreadable": "No se pudo leer el archivo de cookies de este entorno (puede contener JSON inválido), así que no se cambió nada. Corregí el archivo o usá Limpiar todo para empezar de nuevo.",
+      "identityConflict": "Ya existe otra cookie con este nombre para este dominio y esta ruta, así que no se guardó nada. Cambiá el nombre, el dominio o la ruta, o editá esa otra cookie."
     }
   },
   "common": {

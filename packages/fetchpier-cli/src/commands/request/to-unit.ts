@@ -11,7 +11,12 @@ import type {
   UnitFindings
 } from '../../types'
 import { scripting } from '@fetchpier/core'
-import { redactHeaders, redactUrl, type ApiKeyCredential } from '../../output/formatters'
+import {
+  redactHeaderList,
+  redactHeaders,
+  redactUrl,
+  type ApiKeyCredential
+} from '../../output/formatters'
 import { findingMessage } from '../../output/findings-messages'
 
 /** The engine's evaluation as reported, with each rule's English title. */
@@ -176,6 +181,11 @@ export function toRequestUnit(args: {
       method: reqMethod,
       url: reqUrl,
       headers: redactHeaders(reqHeaders, showSecrets, apiKey),
+      // ISS-0034: the request as the wire sent it, repeated headers in order.
+      // The text and HTML reporters read it; the JSON report leaves it out.
+      ...(snapshot?.headerList
+        ? { headerList: redactHeaderList(snapshot.headerList, showSecrets, apiKey) }
+        : {}),
       ...(reqBody !== undefined ? { body: reqBody } : {})
     },
     response: response

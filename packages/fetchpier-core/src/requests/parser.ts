@@ -390,7 +390,10 @@ function stripOneLeadingSpace(value: string): string {
  * exactly one structural trailing newline (the serializer always terminates the
  * file with `\n`; a non-last block ends with the `\n` before its separator). The
  * single removal is what makes a body with vs. without a final newline round-trip
- * distinctly (CA-06). Returns `undefined` when there is no body content.
+ * distinctly (CA-06). Returns `undefined` when there is no body content: a body
+ * with no non-blank character (only blank or whitespace lines) is no body, so a
+ * request followed by extra blank lines sends nothing and does not open as a raw
+ * body (ISS-0061). The serializer writes no body for one either.
  */
 function extractBodyVerbatim(
   block: string,
@@ -402,7 +405,7 @@ function extractBodyVerbatim(
   for (let k = 0; k < startLine; k += 1) offset += lines[k].length + 1
   let raw = block.slice(offset)
   if (raw.endsWith('\n')) raw = raw.slice(0, -1)
-  return raw === '' ? undefined : raw
+  return raw.trim() === '' ? undefined : raw
 }
 
 /**

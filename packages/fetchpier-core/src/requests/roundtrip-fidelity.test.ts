@@ -463,25 +463,27 @@ describe('round-trip fidelity — cookie-jar override', () => {
 })
 
 /** Map a parsed request back to a minimal editor state for re-serialization. */
-describe('round-trip fidelity — a ### above the first request line (FMT-03)', () => {
-  // The editing surface: the first request into the editor state, then a save
-  // writes it followed by the verbatim tail.
-  function save(text: string): string {
-    const parsed = parseHttpFile(text)
-    const req = parsed.requests[0]
-    const state = editorState({
-      ...parseFirstAsState(req),
-      auth: req.auth ?? { type: 'none' },
-      preRequestScript: req.preRequestScript ?? '',
-      postResponseScript: req.postResponseScript ?? '',
-      comments: req.comments,
-      ...(req.body !== undefined
-        ? { bodyType: 'raw' as const, rawSubtype: req.rawSubtype ?? 'text', body: req.body }
-        : {})
-    })
-    return serializeRequest(state, parsed.requestId) + (parsed.tail ?? '')
-  }
+/**
+ * The editing surface: the first request into the editor state, then a save
+ * writes it followed by the verbatim tail.
+ */
+function save(text: string): string {
+  const parsed = parseHttpFile(text)
+  const req = parsed.requests[0]
+  const state = editorState({
+    ...parseFirstAsState(req),
+    auth: req.auth ?? { type: 'none' },
+    preRequestScript: req.preRequestScript ?? '',
+    postResponseScript: req.postResponseScript ?? '',
+    comments: req.comments,
+    ...(req.body !== undefined
+      ? { bodyType: 'raw' as const, rawSubtype: req.rawSubtype ?? 'text', body: req.body }
+      : {})
+  })
+  return serializeRequest(state, parsed.requestId) + (parsed.tail ?? '')
+}
 
+describe('round-trip fidelity — a ### above the first request line (FMT-03)', () => {
   const ID = '9e3a4f72-1234-4abc-9def-0123456789ab'
 
   it('a leading ### title stays a comment of the only request', () => {
@@ -555,6 +557,69 @@ describe('round-trip fidelity — a ### above the first request line (FMT-03)', 
     expect(saved.match(/GET https:\/\/a\/1/g)).toHaveLength(1)
     expect(saved.match(/GET https:\/\/a\/2/g)).toHaveLength(1)
     expect(parseHttpFile(saved).requests.map((r) => r.url)).toEqual(['https://a/1', 'https://a/2'])
+  })
+})
+
+// ISS-0060: a bare `###` closing the file is not body; it lives in the tail, so
+// the request sends without it and a load → save writes the same bytes.
+describe('round-trip fidelity — a trailing bare ### (ISS-0060)', () => {
+  it('a JSON body followed by a blank line and ### sends only the JSON', () => {
+    const text =
+      'POST https://api.example.com/users\nContent-Type: application/json\n\n{"name":"a"}\n\n###\n'
+    const parsed = parseHttpFile(text)
+    expect(parsed.requests).toHaveLength(1)
+    const body = parsed.requests[0].body ?? ''
+    expect(body).not.toContain('###')
+    expect(JSON.parse(body)).toEqual({ name: 'a' })
+    // The same body the request has when a real separator follows it.
+    const followed = parseHttpFile(text + 'GET https://a/2\n')
+    expect(body).toBe(followed.requests[0].body)
+    expect(parsed.tail).toBe('###\n')
+    expect(save(text)).toBe(text)
+  })
+
+  it('a body-less GET followed by a blank line and ### has no body', () => {
+    const text = 'GET https://api.example.com/users\n\n###\n'
+    const parsed = parseHttpFile(text)
+    expect(parsed.requests).toHaveLength(1)
+    expect(parsed.requests[0].body).toBeUndefined()
+    expect(parsed.tail).toBe('###\n')
+    const saved = save(text)
+    expect(saved.endsWith('###\n')).toBe(true)
+    expect(parseHttpFile(saved).requests[0].body).toBeUndefined()
+    expect(save(saved)).toBe(saved)
+  })
+
+  it('a trailing ### followed by comments keeps them in the tail, byte for byte', () => {
+    const tail = '###\n# todo: add more\n\n'
+    const text = 'GET https://a/1\n\n' + tail
+    const parsed = parseHttpFile(text)
+    expect(parsed.requests).toHaveLength(1)
+    expect(parsed.requests[0].body).toBeUndefined()
+    expect(parsed.tail).toBe(tail)
+    const saved = save(text)
+    expect(saved.endsWith(tail)).toBe(true)
+    expect(save(saved)).toBe(saved)
+  })
+
+  it('in a multi-request file the last request has no ### body and the tail is verbatim', () => {
+    const tail = '###\nGET https://a/2\n\n###\n'
+    const text = 'GET https://a/1\n\n' + tail
+    const parsed = parseHttpFile(text)
+    expect(parsed.requests.map((r) => r.url)).toEqual(['https://a/1', 'https://a/2'])
+    expect(parsed.requests.map((r) => r.body)).toEqual([undefined, undefined])
+    expect(parsed.tail).toBe(tail)
+    const saved = save(text)
+    expect(saved.endsWith(tail)).toBe(true)
+    expect(save(saved)).toBe(saved)
+  })
+
+  it('a labeled ### Heading at the end of a body stays body content', () => {
+    const text = 'POST https://a/1\nContent-Type: text/markdown\n\nnotes\n\n### Heading\n'
+    const parsed = parseHttpFile(text)
+    expect(parsed.requests[0].body).toContain('### Heading')
+    expect(parsed.tail).toBeUndefined()
+    expect(save(text)).toBe(text)
   })
 })
 
@@ -688,5 +753,44 @@ describe('round-trip fidelity — U+2028 / U+2029 (FMT-18)', () => {
     const file = parseHttpFile(serializeRequest(editorState({ auth })))
     expect(file.requests[0].auth).toEqual(auth)
     expect(file.warnings).toBeUndefined()
+  })
+})
+
+// ISS-0061: a body with no non-blank character is no body, read and written.
+describe('round-trip fidelity — a body made only of blank lines (ISS-0061)', () => {
+  it('a GET followed by three blank lines saves with no body and no directive', () => {
+    const text = 'GET https://api.example.com/users\n\n\n\n'
+    const parsed = parseHttpFile(text)
+    expect(parsed.requests[0].body).toBeUndefined()
+    const saved = save(text)
+    expect(saved).toBe('GET https://api.example.com/users\n')
+    expect(saved).not.toContain('@rawSubtype')
+    expect(save(saved)).toBe(saved)
+  })
+
+  it('before a ### the blank lines go, the next request is kept byte for byte', () => {
+    const tail = '### next\nPOST https://a/2\n\n{"x":1}\n'
+    const text = 'GET https://a/1\n\n\n\n' + tail
+    const saved = save(text)
+    expect(saved).not.toContain('@rawSubtype')
+    expect(saved.endsWith(tail)).toBe(true)
+    expect(parseHttpFile(saved).requests.map((r) => r.body)).toEqual([undefined, '{"x":1}'])
+  })
+
+  it.each(['\n', '\n\n', '  ', '\t\n \n'])(
+    'a raw editor body of only blank characters (%j) saves like no body',
+    (body) => {
+      const state = editorState({ method: 'POST', bodyType: 'raw', rawSubtype: 'json', body })
+      const text = serializeRequest(state)
+      expect(text).toBe(serializeRequest(editorState({ method: 'POST' })))
+      expect(parseHttpFile(text).requests[0].body).toBeUndefined()
+    }
+  )
+
+  it('a raw body with a non-blank character still round-trips every byte', () => {
+    for (const body of ['\n\nx', 'x\n\n\n', ' x ']) {
+      const state = editorState({ method: 'POST', bodyType: 'raw', rawSubtype: 'text', body })
+      expect(parseHttpFile(serializeRequest(state)).requests[0].body).toBe(body)
+    }
   })
 })

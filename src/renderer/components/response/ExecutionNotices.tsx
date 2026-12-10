@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, X } from 'lucide-react'
-import type { ExecutionWarning } from '../../../shared/types'
+import type { ExecutionWarning, HeaderNotSentReason } from '../../../shared/types'
 
 /**
  * The advisories shown as a dismissible notice in the response area: the ones
  * about the send itself that would otherwise only have reached a log — the cookie
  * jar or TLS material could not be used, HTTP/2 was downgraded, a Content-Type
- * was replaced, a script write could not be saved, an encrypted local value was
+ * was replaced, a hand-written header was not sent, a script write could not be saved, an encrypted local value was
  * ignored because the shared environment no longer marks it secret. Cookie advisories belong to
  * the Cookies section, decoding ones to the size indicator, and variable / query
  * ones to the editor; they are deliberately not repeated here.
@@ -20,6 +20,7 @@ type NoticeWarning = Extract<
       | 'TLS_MATERIAL_UNAVAILABLE'
       | 'HTTP2_DOWNGRADED'
       | 'CONTENT_TYPE_REPLACED'
+      | 'HEADER_NOT_SENT'
       | 'ENV_WRITE_NOT_PERSISTED'
       | 'LOCAL_SECRET_ORPHANED'
   }
@@ -30,9 +31,17 @@ const NOTICE_CODES: ReadonlySet<ExecutionWarning['code']> = new Set([
   'TLS_MATERIAL_UNAVAILABLE',
   'HTTP2_DOWNGRADED',
   'CONTENT_TYPE_REPLACED',
+  'HEADER_NOT_SENT',
   'ENV_WRITE_NOT_PERSISTED',
   'LOCAL_SECRET_ORPHANED'
 ])
+
+/** ISS-0023 — the message for each reason a hand-written header was not sent. */
+const HEADER_NOT_SENT_KEY: Record<HeaderNotSentReason, string> = {
+  EXPECT_UNSUPPORTED: 'response.notices.headerNotSentExpect',
+  LENGTH_MISMATCH: 'response.notices.headerNotSentLength',
+  TRANSPORT_MANAGED: 'response.notices.headerNotSentManaged'
+}
 
 export function noticeWarningsOf(warnings: ExecutionWarning[] | undefined): NoticeWarning[] {
   return (warnings ?? []).filter((w): w is NoticeWarning => NOTICE_CODES.has(w.code))
@@ -61,6 +70,8 @@ export function ExecutionNotices({ warnings }: ExecutionNoticesProps): React.JSX
         return t('response.notices.http2Downgraded')
       case 'CONTENT_TYPE_REPLACED':
         return t('response.notices.contentTypeReplaced')
+      case 'HEADER_NOT_SENT':
+        return t(HEADER_NOT_SENT_KEY[w.reason], { name: w.name })
       case 'LOCAL_SECRET_ORPHANED':
         return w.shared === 'plain'
           ? t('response.notices.localSecretOrphanedPlain', { name: w.name })

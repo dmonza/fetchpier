@@ -206,3 +206,35 @@ describe('Repeat — what the run file cannot restore is left out', () => {
     expect(omitted).toEqual([])
   })
 })
+
+// ISS-0034 — a header the run sent more than once comes back once per value.
+describe('Open and Repeat — repeated headers survive the rebuild', () => {
+  const repeated = entry('https://api.test/x', {
+    headers: { Accept: 'text/html', Cookie: 'b=2' },
+    headerList: [
+      { name: 'Accept', value: 'application/json' },
+      { name: 'Cookie', value: 'a=1' },
+      { name: 'Accept', value: 'text/html' },
+      { name: 'cookie', value: 'b=2' }
+    ]
+  })
+
+  it('Open shows one row per recorded header, in order', () => {
+    expect(historyViewRequest(repeated).headers.map((h) => [h.key, h.value])).toEqual([
+      ['Accept', 'application/json'],
+      ['Cookie', 'a=1'],
+      ['Accept', 'text/html'],
+      ['cookie', 'b=2']
+    ])
+  })
+
+  it('Repeat sends both values and drops every Cookie', () => {
+    const rebuilt = historyRepeatRebuild(repeated)
+    const payload = buildHttpRequestPayload(rebuilt.request, {})
+    expect(payload.headerList).toEqual([
+      { name: 'Accept', value: 'application/json' },
+      { name: 'Accept', value: 'text/html' }
+    ])
+    expect(rebuilt.omitted).toEqual(['cookie'])
+  })
+})

@@ -221,3 +221,48 @@ describe('reporter factory', () => {
     ).toThrowError(/cannot write to stdout/)
   })
 })
+
+// ISS-0034 — a unit's ordered `headerList` (repeated request headers as sent)
+// is printed by the HTML report and never written into the JSON report
+// (owner decision: the JSON report keeps its shape).
+describe('repeated request headers', () => {
+  const repeated: RequestUnit = {
+    ...passing,
+    request: {
+      ...passing.request,
+      headers: { Accept: 'text/html' },
+      headerList: [
+        { name: 'Accept', value: 'application/json' },
+        { name: 'Accept', value: 'text/html' }
+      ]
+    }
+  }
+
+  it('the JSON report has no headerList, the record is unchanged', async () => {
+    const file = tmpFile('dup.json')
+    const r = new JsonReporter({ output: file })
+    r.runComplete(summary([repeated]))
+    await r.finalize()
+    const text = readFileSync(file, 'utf-8')
+    expect(text).not.toContain('headerList')
+    expect((JSON.parse(text) as RunSummary).units[0]!.request.headers).toEqual({
+      Accept: 'text/html'
+    })
+  })
+
+  it('the JSON report has no headerList with noBody either', async () => {
+    const file = tmpFile('dup-nobody.json')
+    const r = new JsonReporter({ output: file, noBody: true })
+    r.runComplete(summary([repeated]))
+    await r.finalize()
+    expect(readFileSync(file, 'utf-8')).not.toContain('headerList')
+  })
+
+  it('the HTML report lists every repeated header in order', async () => {
+    const file = tmpFile('dup.html')
+    const r = new HtmlReporter({ output: file })
+    r.runComplete(summary([repeated]))
+    await r.finalize()
+    expect(readFileSync(file, 'utf-8')).toContain('Accept: application/json\nAccept: text/html')
+  })
+})

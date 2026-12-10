@@ -125,6 +125,25 @@ describe('ExecutionNotices', () => {
     expect(el.textContent).toContain('response.notices.localSecretOrphanedPlain:{"name":"token"}')
     expect(el.textContent).toContain('response.notices.localSecretOrphanedAbsent:{"name":"gone"}')
   })
+
+  // ISS-0023: a hand-written header the transport left off the wire is named.
+  it('names each header that was not sent, by why', () => {
+    const el = render(
+      <ExecutionNotices
+        warnings={[
+          { code: 'HEADER_NOT_SENT', name: 'Expect', reason: 'EXPECT_UNSUPPORTED' },
+          { code: 'HEADER_NOT_SENT', name: 'Content-Length', reason: 'LENGTH_MISMATCH' },
+          { code: 'HEADER_NOT_SENT', name: 'Keep-Alive', reason: 'TRANSPORT_MANAGED' }
+        ]}
+      />
+    )
+    expect(el.querySelectorAll('li')).toHaveLength(3)
+    expect(el.textContent).toContain('response.notices.headerNotSentExpect:{"name":"Expect"}')
+    expect(el.textContent).toContain(
+      'response.notices.headerNotSentLength:{"name":"Content-Length"}'
+    )
+    expect(el.textContent).toContain('response.notices.headerNotSentManaged:{"name":"Keep-Alive"}')
+  })
 })
 
 describe('ResponseSize', () => {

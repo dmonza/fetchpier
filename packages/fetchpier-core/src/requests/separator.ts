@@ -16,6 +16,12 @@ import { METHOD_TOKEN } from '../activity-log/method-token'
 /** A `###` line (optional leading whitespace, optional trailing label). */
 const SEPARATOR_LINE = /^[ \t]*###/
 
+/**
+ * A bare `###` line: `###` at the start of the line, optional trailing
+ * whitespace, no label. Only this form closes a file (ISS-0060).
+ */
+const BARE_SEPARATOR_LINE = /^###[ \t]*$/
+
 function isComment(line: string): boolean {
   const t = line.trim()
   return t.startsWith('#') || t.startsWith('//')
@@ -107,6 +113,12 @@ export function isRequestLine(line: string): boolean {
  * content line (the line the parser reads as the first request line) has been
  * seen, a `###` is a comment of the first request's metadata, so the block
  * above it is not split off and dropped (FMT-03).
+ *
+ * A bare `###` line (`BARE_SEPARATOR_LINE`) after the first request line that
+ * is followed only by blank / comment lines up to the end of the file is also a
+ * separator, with an empty remainder: it closes the file, so it lands in the
+ * parser's tail instead of the last request's body (ISS-0060). A labeled
+ * `### Heading`, a `####` or an indented `###` there stays body content.
  */
 export function findRequestSeparators(lines: string[]): number[] {
   const out: number[] = []
@@ -120,7 +132,8 @@ export function findRequestSeparators(lines: string[]): number[] {
     // Look ahead past blank and comment lines for the next content line.
     let j = i + 1
     while (j < lines.length && (lines[j].trim() === '' || isComment(lines[j]))) j += 1
-    if (j < lines.length && isRequestLine(lines[j])) out.push(i)
+    const closesFile = j === lines.length && BARE_SEPARATOR_LINE.test(lines[i])
+    if (closesFile || (j < lines.length && isRequestLine(lines[j]))) out.push(i)
   }
   return out
 }

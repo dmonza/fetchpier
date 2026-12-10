@@ -27,6 +27,20 @@ describe('loadedTabFields', () => {
     expect(fields?.tail).toBe('\n###\nGET https://y/\n')
   })
 
+  // ISS-0060: a single request closed by a bare `###` has a tail but no other
+  // request, so the "more than one request" notice must not show.
+  it('marks the tab multi-request only when the file holds more than one request', () => {
+    const two = loadedTabFields(
+      file({ requests: [request(), request()], tail: '###\nGET https://y/\n' }),
+      'tab-id'
+    )
+    expect(two?.multiRequest).toBe(true)
+    const closed = loadedTabFields(file({ tail: '###\n' }), 'tab-id')
+    expect(closed?.tail).toBe('###\n')
+    expect(closed?.multiRequest).toBe(false)
+    expect(loadedTabFields(file(), 'tab-id')?.multiRequest).toBe(false)
+  })
+
   it("keeps the tab's own id when the file has none", () => {
     expect(loadedTabFields(file(), 'tab-id')?.requestId).toBe('tab-id')
   })

@@ -1,8 +1,9 @@
 import { promises as fs } from 'node:fs'
 import { escapeHtml } from '../output/escape'
-import { formatDuration, formatSize } from '../output/formatters'
+import { formatDuration, formatSize, headerEntries } from '../output/formatters'
 import { findingMessage } from '../output/findings-messages'
 import type { RequestUnit, RunSummary } from '../types'
+import type { HeaderEntry } from '@shared/types'
 import type { Reporter, RunMeta, UnitStart } from './types'
 import { responselessLabel } from './unit-outcome'
 
@@ -136,11 +137,11 @@ ${s.units.map((u) => this.renderUnit(u)).join('\n')}
   )} <span class="status">${status}</span> <span class="muted">${meta}</span></summary>
   <div class="detail">
     <h3>Request</h3>
-    <pre>${escapeHtml(u.request.method)} ${escapeHtml(u.request.url)}\n${headerBlock(u.request.headers)}</pre>
+    <pre>${escapeHtml(u.request.method)} ${escapeHtml(u.request.url)}\n${headerBlock(u.request.headerList ?? headerEntries(u.request.headers))}</pre>
     ${u.request.body ? `<pre class="body">${escapeHtml(u.request.body)}</pre>` : ''}
     ${
       u.response
-        ? `<h3>Response</h3><pre>${headerBlock(u.response.headers)}</pre><pre class="body">${escapeHtml(
+        ? `<h3>Response</h3><pre>${headerBlock(headerEntries(u.response.headers))}</pre><pre class="body">${escapeHtml(
             u.response.body
           )}</pre>`
         : ''
@@ -186,10 +187,8 @@ function findingsBlock(u: RequestUnit): string {
   return `<h3>Security findings</h3><ul class="findings">${rows}</ul>${tls}`
 }
 
-function headerBlock(headers: Record<string, string>): string {
-  return Object.entries(headers)
-    .map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(v)}`)
-    .join('\n')
+function headerBlock(headers: HeaderEntry[]): string {
+  return headers.map(({ name, value }) => `${escapeHtml(name)}: ${escapeHtml(value)}`).join('\n')
 }
 
 const STYLE = `
