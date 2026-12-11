@@ -5,6 +5,201 @@ All notable changes to Fetchpier are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.9] - 2026-12-11
+
+This release continues the review that 0.9.8 started, and most of it is fixes.
+The application settings and the machine keystore are no longer replaced when
+their files cannot be read: the app says what is wrong and keeps a backup of the
+last valid settings. Responses are decoded by their byte-order mark and declared
+charset, scripts run in a stricter and more predictable sandbox, and the
+importers write requests that send what the source describes. Changes that alter
+behavior on purpose are marked _Behavior change_.
+
+### Added
+
+- **A backup of the last valid application settings.** Every successful save
+  first copies the settings file to `appsettings.previous.json`, next to it. The
+  app offers to restore from it when the settings file is damaged (see Fixed).
+- **The environments panel names the folders it cannot use.** A notice lists
+  each environment folder that cannot be read and each group of folders sharing
+  an id, with what to fix. `fp env list` warns about the same folders.
+
+### Changed
+
+- **Scripts are synchronous, and now say so.** A script that uses `async` or
+  `await`, or creates a promise, fails with one message; what it did after the
+  first `await` used to be lost without a word. An `fp.test` callback that
+  returns a promise is a failed test, where it used to pass without checking
+  anything. _(Behavior change)_
+- **The script sandbox offers a closed list of globals.** `Intl`, `BigInt`,
+  `Reflect`, `Proxy`, `ArrayBuffer`, `DataView` and the typed arrays are on it.
+  Built-ins outside the list, such as `WeakRef`, `FinalizationRegistry`,
+  `escape`, `unescape` and `Iterator`, are no longer reachable. The script
+  editor suggests and checks only what the sandbox has, and flags `globalThis`.
+  _(Behavior change)_
+- **The post-response script reads the environment the pre-request script
+  left.** Values the pre-request script set are visible and the ones it removed
+  are gone; it used to read the environment as loaded. _(Behavior change)_
+- **`fp.environment.set` refuses a value holding a `{{$env.NAME}}` reference**,
+  so a script cannot read the host's environment variables through a stored
+  value. _(Behavior change)_
+- **Multipart file names are sent as typed, in UTF-8.** A file part's name goes
+  in one `filename="…"` parameter. A name with non-ASCII characters used to go
+  out with `?` in their place, plus a `filename*` parameter that the multipart
+  standard forbids. _(Behavior change)_
+- **Headers the transport manages are left out, with a notice.** A hand-written
+  `Transfer-Encoding`, `Keep-Alive`, `Upgrade` or `Expect`, or a
+  `Content-Length` that does not match the body, used to make the whole send
+  fail. The request is now sent without them; the response notice and the
+  command line name each header left out, and the activity log lists only the
+  headers sent. _(Behavior change)_
+- **A body made only of blank lines is no body.** The request opens with no body
+  and is sent without a `Content-Type`. A bare `###` that closes a file is no
+  longer read as body text either. _(Behavior change)_
+- **GraphQL import writes smaller, valid requests.** Sample variables hold only
+  required arguments and required input fields, with a guard for inputs that
+  refer to themselves, and nested fields that need a required argument are left
+  out of the query. _(Behavior change)_
+- The desktop runtime is updated to Electron 43.9.2, the latest release of its
+  line.
+
+### Fixed
+
+- **A settings file that cannot be used is reported, never replaced.** A failed
+  read of the application settings used to yield the defaults, and the next
+  change saved them over your proxy, certificates and every other setting.
+  Before the first window opens, the app now says what is wrong with the file.
+  If it cannot be read (another program holds it, or permission is missing), you
+  can try again or quit. If its content is damaged, you can restore the last
+  valid settings from the backup or, when there is none, reset to the defaults
+  after a confirmation. While running, the app keeps working from the last
+  settings it read, and Settings shows a notice with a retry.
+- **An unreadable keystore no longer discards the stored workspace keys.** Any
+  failure reading the machine's master key or its keystore was treated as "no
+  keys yet", and the next key stored wrote a new keystore over the old one. Only
+  a missing file counts as absent now. Any other failure is shown in the secrets
+  status and in the Enter key dialog, and nothing is written. When the keystore
+  does have to be created again, the old files are kept under a `.bak` name.
+- **Responses**
+  - The body is decoded by its byte-order mark, then by the charset in
+    `Content-Type`, then as UTF-8. JSON that starts with a BOM now parses in
+    `fp.response.json()` and in the pretty view, and bodies declared as Latin-1,
+    Windows-1252, Shift_JIS or another charset read correctly in the viewer, in
+    scripts, in the activity log and on the command line.
+  - TLS security findings are no longer skipped when a redirect to the same
+    origin resumes the TLS session.
+- **Sending**
+  - Every value of a repeated request header is kept in the activity log and in
+    the command line's reports. All of them were sent, but only the last one was
+    recorded.
+  - A `{{variable}}` whose name holds `&` or `=` is no longer cut in two in a
+    query string or a form body.
+  - A workspace HTTP setting of the wrong type in `.fetchpier/settings.json`
+    falls back to its default, and a notice names the setting. A `maxRedirects`
+    that was not a whole number made every send fail.
+  - `{{$env.NAME}}` resolves in a variable's local value as it does in the
+    shared one. Unchecking Sync on such a variable used to send the reference as
+    literal text.
+- **Request files and tabs**
+  - A `###` line inside a body no longer splits the request in two when the text
+    after it looks like a heading followed by a path, a file name or a version
+    number.
+  - The body mode survives a reopen when the request has `# @rawSubtype` or its
+    `Content-Type` row is disabled.
+  - When another tool rewrites a file with nothing readable in it, an edited tab
+    is marked as changed on disk. When a file cannot be read as its tab first
+    opens, the tab says so. In both cases a save is refused; it used to write
+    over the file.
+  - Save in the unsaved-changes prompt never writes a tab marked as changed on
+    disk. It saves the others and brings that tab forward, so you choose "Reload
+    from disk" or "Keep my edits".
+  - A tab reloaded from disk while the URL field has focus shows the new URL.
+    The next keystroke used to write the old one back.
+  - Quitting while a workspace is still being scanned no longer crashes the app.
+- **Scripts**
+  - Logging an `Error`, a `Date`, a `Map` or a `Set` shows its content. Each one
+    used to be logged as `{}`.
+  - The editor's description of `fp.request` matches what a script receives: the
+    request as written, with `{{variables}}` unresolved in the URL, the header
+    values and the body.
+- **Environments**
+  - After you pull a teammate's rename of an environment, this machine's cookies
+    and local values follow the environment to its new folder.
+  - Two environment folders with the same id, as a folder copied by hand has,
+    are no longer treated as one. Every operation on that id is refused with a
+    message naming the folders, in the app and on the command line; it used to
+    act on whichever folder was found first.
+- **Cookies**
+  - Editing a cookie so that its domain, path and name match another cookie's is
+    refused. The duplicate used to make the next send delete one of the two.
+  - A cookie domain typed by hand is stored in the form a send looks it up by:
+    an internationalized name as punycode, an IPv6 address without its brackets.
+    A domain with a scheme, a port, a path or spaces is refused; it used to be
+    stored and never sent.
+- **Certificates and security findings**
+  - An expired certificate that is also self-signed, or issued for another host
+    name, reports the untrusted-certificate finding too. The expiry used to hide
+    it.
+  - Disabling a rule that takes the place of another brings the replaced rule
+    back. With the plain-HTTP credentials rule off, the plain-HTTP rule reports;
+    with the expired-certificate rule off, the untrusted-certificate rule does.
+  - When several client certificates match a host equally, the notice says which
+    one was presented. It used to say the request was sent without it. A
+    passphrase that cannot be resolved has its own notice.
+  - `--tls-config` warns when its file holds no certificate list, has unknown
+    keys, or is a settings file copied with its wrapper.
+- **Import**
+  - OpenAPI: server variables take their default value. A relative server URL,
+    or a Swagger 2 document without `host`, resolves against the document's
+    address when you import from a URL, and otherwise goes behind `{{baseUrl}}`
+    with a warning.
+  - OpenAPI: a `multipart/form-data` body imports as multipart parts, one per
+    property, with file fields as disabled empty parts. It used to import as an
+    empty body.
+  - Third-party collections: path variables keep the value stored for them, and
+    a warning lists the collection-level and folder-level scripts, which are not
+    imported.
+  - Third-party collections: importing from a URL with Format set to Auto-detect
+    offers the environment options and reports the variables that were not
+    written.
+  - A description with a bare carriage return or a line starting with `@`, or a
+    form-data key or content type holding a line break, no longer breaks the
+    written `.http` file.
+- **Activity**
+  - Repeat, when the request's tab is closed, opens the request's file if it
+    still holds that request. Otherwise it opens a copy without the redacted
+    `Authorization`, the cookies and the placeholder bodies, which used to be
+    sent as literal text, and says what to set again.
+  - Raw .http from the detached Activity panel works for a run whose URL is
+    longer than 8,192 characters.
+
+### Security
+
+- **Cookies marked `Secure`, or named with the `__Secure-` or `__Host-` prefix,
+  are refused when they arrive over plain HTTP** from a host that is not local.
+  They can no longer replace a cookie that was set over HTTPS.
+- **A secret that a script overwrites stays masked.** Every value a secret held
+  during a send is masked in script output, in errors, in the recorded request
+  and in the response. The previous value used to appear in clear once a script
+  changed or removed the secret.
+- **An encrypted local value is never sent as text.** When a pulled change makes
+  a secret's name plain, or removes it from the shared environment, the
+  encrypted value kept on this machine is set aside: the shared value is used,
+  the send carries a notice, and the environment editor shows the value as lost.
+- **A CA file that also holds a private key is refused on import**, in the
+  workspace and in the application scope. The workspace's certificate folder is
+  committed with the workspace, so the key would have reached version control.
+- **The script sandbox's list of globals is closed** (see Changed). Built-ins
+  outside it were still reachable. Scripts run in a sandbox meant to prevent
+  accidents, not to contain hostile code.
+- **A script error's stack lists only the script's own lines.** Host paths and
+  source lines no longer reach the console, the command line or the run files.
+- `fast-xml-parser` is updated to 5.12.1, which closes an advisory about its
+  validator taking quadratic time on a crafted body. `fp.response.xml2Json` uses
+  it.
+- Build tools with open advisories (`tar`, `cross-spawn`, `minimatch`) are
+  updated. None of them ships in the application.
+
 ## [0.9.8] - 2026-11-23
 
 Every send now reports passive security findings about the exchange it just
@@ -538,6 +733,7 @@ nobody could install.
   every connection originates from your request configuration. No telemetry, no
   background traffic, no remote content in the UI.
 
+[0.9.9]: https://github.com/dmonza/fetchpier/releases/tag/v0.9.9
 [0.9.8]: https://github.com/dmonza/fetchpier/releases/tag/v0.9.8
 [0.9.7]: https://github.com/dmonza/fetchpier/releases/tag/v0.9.7
 [0.9.6]: https://github.com/dmonza/fetchpier/releases/tag/v0.9.6
