@@ -8,7 +8,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import type { HistoryEntryListItem } from '../../../shared/types'
+import type { ActivityPanelRowAction, HistoryEntryListItem } from '../../../shared/types'
+import {
+  MAX_TITLE_PART_LENGTH,
+  parseActivityPanelRowAction
+} from '../../../shared/lib/activity-panel-row-action'
 
 vi.mock('react-i18next', () => ({
   useTranslation: (): { t: (k: string, opts?: Record<string, unknown>) => string } => ({
@@ -503,6 +507,26 @@ describe('HistoryList — popout row actions run in the owning main window', () 
       url: 'https://api.example.com/foo'
     })
     expect(requestStoreState.openTab).not.toHaveBeenCalled()
+    unmount(root, container)
+  })
+
+  // ISS-0194: main refuses title parts over its cap, so the popout sends them cut
+  // to it; the owner titles the tab from the first 30 characters anyway.
+  it('Raw .http of a run whose URL is over the cap sends a payload main accepts', async () => {
+    const longUrl = 'https://api.example.com/foo?q=' + 'a'.repeat(20_000)
+    const api = installApi(
+      [{ ...ITEM_A, request: { method: 'GET', url: longUrl } }],
+      async () => RAW
+    )
+    const { container, root } = await mountList('popout')
+    await contextMenuItem(container, 'history.contextMenu.raw')
+    expect(api.activityPanel.openInOwner).toHaveBeenCalledTimes(1)
+    const sent = api.activityPanel.openInOwner.mock.calls[0]?.[0] as ActivityPanelRowAction
+    expect(sent).toMatchObject({ kind: 'raw', entryId: 'run-1', method: 'GET' })
+    const url = sent.kind === 'raw' ? sent.url : ''
+    expect(url.length).toBe(MAX_TITLE_PART_LENGTH)
+    expect(longUrl.startsWith(url)).toBe(true)
+    expect(parseActivityPanelRowAction(sent)).not.toBeNull()
     unmount(root, container)
   })
 

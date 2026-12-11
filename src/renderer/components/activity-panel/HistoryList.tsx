@@ -22,6 +22,7 @@ import {
 } from '../ui/context-menu'
 import type { ActivityPanelRowAction, HistoryEntryListItem } from '../../../shared/types'
 import { runHistoryRowAction } from './history-row-actions'
+import { toForwardableRowAction } from '../../../shared/lib/activity-panel-row-action'
 import { parseActivityLog, type ActivityLogFile } from '../../../shared/lib/activity-log'
 import { RunDetail } from './run-detail/RunDetail'
 import { requestsRunDetailDescriptor } from './run-detail/domains/requests-descriptor'
@@ -269,7 +270,7 @@ export function HistoryList({
       if (!workspacePath) return
       if (mode === 'popout') {
         window.api.activityPanel
-          .openInOwner(action)
+          .openInOwner(toForwardableRowAction(action))
           .then((delivered) => {
             if (!delivered) console.error('[HistoryList] The main window did not take the action')
           })

@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   MAX_ENTRY_ID_LENGTH,
   MAX_SOURCE_FILE_LENGTH,
-  parseActivityPanelRowAction
+  MAX_TITLE_PART_LENGTH,
+  parseActivityPanelRowAction,
+  toForwardableRowAction
 } from './activity-panel-row-action'
+import type { ActivityPanelRowAction } from '../types'
 
 describe('parseActivityPanelRowAction — accepted actions', () => {
   it.each([
@@ -29,6 +32,15 @@ describe('parseActivityPanelRowAction — accepted actions', () => {
     expect(
       parseActivityPanelRowAction({ kind: 'open-source-file', sourceFile: path })
     ).not.toBeNull()
+  })
+
+  // ISS-0194: pin the title-part cap.
+  it('accepts a raw method and URL exactly at the title-part limit', () => {
+    const atCap = 'x'.repeat(MAX_TITLE_PART_LENGTH)
+    expect(MAX_TITLE_PART_LENGTH).toBe(8192)
+    expect(
+      parseActivityPanelRowAction({ kind: 'raw', entryId: 'run-1', method: atCap, url: atCap })
+    ).toEqual({ kind: 'raw', entryId: 'run-1', method: atCap, url: atCap })
   })
 
   it('accepts an empty method and URL in a raw action (they only title the tab)', () => {
@@ -59,6 +71,14 @@ describe('parseActivityPanelRowAction — refused input', () => {
       'a raw title with a control character',
       { kind: 'raw', entryId: 'r', method: 'G\u0000', url: '' }
     ],
+    [
+      'a raw URL one over the title-part limit',
+      { kind: 'raw', entryId: 'r', method: 'GET', url: 'u'.repeat(MAX_TITLE_PART_LENGTH + 1) }
+    ],
+    [
+      'a raw method one over the title-part limit',
+      { kind: 'raw', entryId: 'r', method: 'M'.repeat(MAX_TITLE_PART_LENGTH + 1), url: 'u' }
+    ],
     ['a missing source path', { kind: 'open-source-file' }],
     ['an empty source path', { kind: 'open-source-file', sourceFile: '' }],
     [
@@ -72,5 +92,39 @@ describe('parseActivityPanelRowAction — refused input', () => {
     ['a source path with a NUL', { kind: 'open-source-file', sourceFile: 'requests/a\u0000.http' }]
   ])('refuses %s', (_label, value) => {
     expect(parseActivityPanelRowAction(value)).toBeNull()
+  })
+})
+
+// ISS-0194: the popout cuts a raw action's title parts to the cap before
+// forwarding, so a run with a very long URL is not refused by main.
+describe('toForwardableRowAction', () => {
+  it('cuts a raw URL and method over the cap to exactly the cap, keeping their start', () => {
+    const url = 'https://api.example.com/search?q=' + 'a'.repeat(20_000)
+    const method = 'M'.repeat(MAX_TITLE_PART_LENGTH + 1)
+    const sent = toForwardableRowAction({ kind: 'raw', entryId: 'run-1', method, url })
+    expect(sent).toEqual({
+      kind: 'raw',
+      entryId: 'run-1',
+      method: method.slice(0, MAX_TITLE_PART_LENGTH),
+      url: url.slice(0, MAX_TITLE_PART_LENGTH)
+    })
+    expect(parseActivityPanelRowAction(sent)).toEqual(sent)
+  })
+
+  it('cuts a URL one over the cap to the cap', () => {
+    const url = 'u'.repeat(MAX_TITLE_PART_LENGTH + 1)
+    const sent = toForwardableRowAction({ kind: 'raw', entryId: 'r', method: 'GET', url })
+    expect(sent).toEqual({ kind: 'raw', entryId: 'r', method: 'GET', url: url.slice(0, -1) })
+    expect(parseActivityPanelRowAction(sent)).not.toBeNull()
+  })
+
+  it.each<[ActivityPanelRowAction]>([
+    [{ kind: 'raw', entryId: 'run-1', method: 'GET', url: 'https://api.example.com/a' }],
+    [{ kind: 'raw', entryId: 'run-1', method: '', url: 'x'.repeat(MAX_TITLE_PART_LENGTH) }],
+    [{ kind: 'view', entryId: 'run-1' }],
+    [{ kind: 'repeat', entryId: 'run-1' }],
+    [{ kind: 'open-source-file', sourceFile: 'requests/users/list.http' }]
+  ])('leaves %o as is', (action) => {
+    expect(toForwardableRowAction(action)).toEqual(action)
   })
 })

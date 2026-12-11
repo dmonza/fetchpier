@@ -15,7 +15,7 @@ export const MAX_ENTRY_ID_LENGTH = 256
 /** Longest workspace-relative source path accepted. */
 export const MAX_SOURCE_FILE_LENGTH = 4096
 /** Longest method / URL accepted for a Raw tab's title. */
-const MAX_TITLE_PART_LENGTH = 8192
+export const MAX_TITLE_PART_LENGTH = 8192
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/
@@ -41,6 +41,22 @@ export function isRelativeSourcePath(value: unknown): value is string {
     !ABSOLUTE_PATH.test(value) &&
     !value.split(/[/\\]/).includes('..')
   )
+}
+
+/**
+ * The copy of a row action the popout forwards (ISS-0194). A raw action's
+ * method and URL only title the owner's tab, which keeps the URL's first 30
+ * characters, so they are cut to the cap `parseActivityPanelRowAction`
+ * enforces: a run with a longer URL still opens, with the same title. Other
+ * kinds carry ids and paths, which are never cut, and come back unchanged.
+ */
+export function toForwardableRowAction(action: ActivityPanelRowAction): ActivityPanelRowAction {
+  if (action.kind !== 'raw') return action
+  return {
+    ...action,
+    method: action.method.slice(0, MAX_TITLE_PART_LENGTH),
+    url: action.url.slice(0, MAX_TITLE_PART_LENGTH)
+  }
 }
 
 export function parseActivityPanelRowAction(value: unknown): ActivityPanelRowAction | null {
